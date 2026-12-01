@@ -61,7 +61,16 @@ DRY_RUN=""
 # Set by the publish step at the end; read by the final summary either way.
 PUBLISH_RC=0
 GZDIR=""
-[ "${1:-}" = "--dry-run" ] && DRY_RUN="--dry-run"
+# --publish-only skips the fetch and the build and runs step 6 against the
+# release that is already current. Two uses: testing the upload without waiting
+# for a morning, and re-publishing after a run that built fine but exited 3.
+PUBLISH_ONLY=0
+case "${1:-}" in
+  "")             ;;
+  --dry-run)      DRY_RUN="--dry-run" ;;
+  --publish-only) PUBLISH_ONLY=1 ;;
+  *) echo "usage: $(basename "$0") [--dry-run | --publish-only]" >&2; exit 2 ;;
+esac
 
 # ---- logging ---------------------------------------------------------------
 # Everything from here on goes to the terminal AND to today's log file. `tee -a`
@@ -111,12 +120,16 @@ trap 'rm -rf "$LOCK" ${GZDIR:+"$GZDIR"}' EXIT   # runs however we leave
 
 # ---- grace period ----------------------------------------------------------
 # A scheduled run you are watching and do not want can be stopped here.
-if [ "${SLEEP_LENGTH:-0}" -gt 0 ] && [ -z "$DRY_RUN" ]; then
+if [ "${SLEEP_LENGTH:-0}" -gt 0 ] && [ -z "$DRY_RUN" ] \
+   && [ "$PUBLISH_ONLY" = "0" ]; then
   echo "Starting in ${SLEEP_LENGTH}s — Ctrl-C to cancel."
   sleep "$SLEEP_LENGTH"
 fi
 
 # ---- the environment -------------------------------------------------------
+# Only the python steps need conda. --publish-only runs none of them, so it
+# skips all of this: a recovery path should depend on as little as possible.
+if [ "$PUBLISH_ONLY" = "0" ]; then
 [ -f "$CONDA_SH" ] || fail "no conda at $CONDA_SH — check CONDA_SH in variables.env"
 # conda's own scripts reference unset variables, which `set -u` treats as fatal,
 # so it is relaxed just across the activation and turned straight back on.
@@ -131,26 +144,32 @@ for cmd in python curl; do
   command -v "$cmd" >/dev/null 2>&1 || fail "'$cmd' is not on the PATH"
 done
 python -c "import pyarrow" 2>/dev/null || fail "pyarrow is missing from '$CONDA_ENV'"
+fi
 
 # ---- the work --------------------------------------------------------------
 # Each stage is checked on its own so the message says which one went wrong,
 # rather than leaving you to work it out from a stack trace.
 
-echo
-echo "--- step 1: retrieve ------------------------------------------"
-python "$FEWS_ROOT/backend/daily/step1_fetch.py" $DRY_RUN \
-  || fail "step 1 (retrieve)"
-
-if [ -n "$DRY_RUN" ]; then
+if [ "$PUBLISH_ONLY" = "1" ]; then
   echo
-  echo "Dry run — stopping before anything is processed."
-  exit 0
-fi
+  echo "--- steps 1-5 skipped (--publish-only) ------------------------"
+else
+  echo
+  echo "--- step 1: retrieve ------------------------------------------"
+  python "$FEWS_ROOT/backend/daily/step1_fetch.py" $DRY_RUN \
+    || fail "step 1 (retrieve)"
 
-echo
-echo "--- steps 2-5: build the release ------------------------------"
-python "$FEWS_ROOT/backend/daily/run_daily.py" \
-  || fail "steps 2-5 (build)"
+  if [ -n "$DRY_RUN" ]; then
+    echo
+    echo "Dry run — stopping before anything is processed."
+    exit 0
+  fi
+
+  echo
+  echo "--- steps 2-5: build the release ------------------------------"
+  python "$FEWS_ROOT/backend/daily/run_daily.py" \
+    || fail "steps 2-5 (build)"
+fi
 
 # --- step 6: publish to S3 -------------------------------------
 # By now the release is on disk and the local pointer already names it, so a
