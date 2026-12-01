@@ -3,14 +3,63 @@
 // Where the app's data lives, in one place, so there is a single spot to repoint
 // it if the data ever moves.
 //
-// Everything now comes from one release folder under OUTPUT_BASE. To serve from
-// a different origin — an S3 bucket, a CDN — change OUTPUT_BASE to that URL and
-// every file follows, because they are all addressed relative to it.
+// Everything comes from one release folder under OUTPUT_BASE and one archive
+// folder under TILES_BASE. To serve from a different origin — an S3 bucket, a
+// CDN — set the two environment variables below and every file follows, because
+// they are all addressed relative to one or the other.
+//
+// Environment rather than an edit: the dev server wants the local paths and a
+// deployment wants the bucket, and a constant that has to be changed by hand
+// before a build is a constant someone ships wrong. Vite replaces
+// `import.meta.env.VITE_*` at build time from .env, .env.production or the
+// shell, so `VITE_DATA_BASE=https://…/fews4all/ npm run build` is the whole
+// deployment story.
+//
+// The guard matters: `import.meta.env` exists under Vite and is undefined under
+// plain node, and `node --test` imports this file through config.js. Reaching
+// into undefined would take the test suite down with it.
+const ENV = (typeof import.meta !== "undefined" && import.meta.env) || {};
 
-// One forecast release's delivered tables. The path is the dev-server one — Vite
-// serves the project root, so backend/output resolves while `npm run dev` is
-// running. Production needs these served from somewhere real.
-export const OUTPUT_BASE = "/fews4all_data/";
+/** A base that always ends in exactly one slash, so callers can concatenate. */
+const asBase = (value, fallback) => {
+  const v = String(value || fallback);
+  return v.endsWith("/") ? v : v + "/";
+};
+
+// One forecast release's delivered tables. The default is the dev-server path —
+// Vite serves the project root, so fews4all_data resolves while `npm run dev`
+// is running.
+export const OUTPUT_BASE = asBase(ENV.VITE_DATA_BASE, "/fews4all_data/");
+
+// The vector tile archives: the hexagon geometry and the stream network. They
+// are NOT under OUTPUT_BASE — they belong to no release, change only when the
+// cell universe or the river network changes, and are several gigabytes, so
+// they sit in their own place and are addressed separately.
+export const TILES_BASE = asBase(ENV.VITE_TILES_BASE, "/backend/static/tiles/");
+
+/* The archive a release's layer row is asking for, resolved HERE rather than
+ * trusted as written.
+ *
+ * step5 stamps the archive's location into every release.json at publish time,
+ * so all 42 releases on disk carry `pmtiles:///backend/static/tiles/cells.pmtiles`
+ * — the path the dev server uses. Serving from a bucket would strand every one
+ * of them: step back past the changeover and the app would ask for a path that
+ * does not exist in production, and the map would go blank with no clue why.
+ *
+ * So the release's URL is read as a NAME, not an address. Whatever archive it
+ * names it still gets; where that archive lives is a property of the deployment
+ * and is decided at run time. An archive is immutable and a release is
+ * immutable; where they are served from is neither, and the data should not be
+ * carrying that opinion around.
+ *
+ * Anything that is not a `pmtiles://` url is left exactly as it came.
+ */
+export const archiveUrl = (url) => {
+  const raw = String(url || "");
+  if (!raw.startsWith("pmtiles://")) return raw;
+  const name = raw.split("/").pop();
+  return name ? `pmtiles://${TILES_BASE}${name}` : raw;
+};
 
 // Which release to draw is NOT hardcoded any more. Step 2 writes the folder name
 // into current_release.txt when a run finishes, so the app follows the pipeline

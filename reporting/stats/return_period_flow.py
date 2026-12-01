@@ -13,8 +13,13 @@ A return period is only meaningful if the simulated climatology behind it is
 sound. Where it is not, ordinary flow on a small reach clears a threshold it
 should never reach, and the forecast arrives on the map at the loudest rung.
 This table is how that shows up in the delivered data: read DOWN the median
-column. If the model is behaving, a rarer event carries MORE water. Where the
-figure falls instead, the return period is not measuring what it claims.
+flow column. If the model is behaving, a rarer event carries MORE water. Where
+the figure falls instead, the return period is not measuring what it claims.
+
+The middle column is the median number of resolution-6 cells a rung paints on a
+given morning. Cells rather than forecasts, and a median rather than a total,
+because the question it answers is how much map a rung covers on a normal day --
+a pooled count would grow with the number of releases on disk and say nothing.
 
 The Finland blackout (config.GEOGLOWS_BLACKOUT_BOX, and the manual section this
 table sits in) is one geography where the same defect was dense enough to see
@@ -48,25 +53,43 @@ FORECASTER_SINCE = "2026-11-13"
 LABELS = {"geoglows": "GEOGLOWS", "flood_hub": "Flood Hub",
           "glofas": "GloFAS"}
 
-HEADER = ["Return Period", "Forecasts", "Median Flow (m3/s)"]
+HEADER = ["Return Period", "Median Cells", "Median Flow (m3/s)"]
 
 
-def flows(releases):
-    """{model: {return_period: [flow, ...]}} pooled over the releases.
+def measure(releases):
+    """Flows pooled, cells counted per release, in one pass over each release.
 
-    Pooled rather than averaged per release: this is a distribution, and the
-    rarer return periods carry so few forecasts a day that a per-release median
-    would be noise. Every forecast day is counted, not just day 0 -- a reach
-    whose return period is wrong is wrong on every day it appears.
+    The two columns want different arithmetic, and it is worth saying why.
+
+    FLOWS are POOLED across every release and every forecast day. This column is
+    a distribution, and the rarer return periods carry so few forecasts in a day
+    that a per-release median would be noise. A reach whose return period is
+    wrong is wrong on every day it appears, so every day counts.
+
+    CELLS are counted per release and then MEDIANED across them. A count pooled
+    over releases would be a number with no unit -- the same hexagon flagged on
+    six mornings would count six times, and the total would say more about how
+    many releases are on disk than about how much map the rung covers. The
+    median of the per-release counts answers the question a reader actually
+    has: on a given morning, how much of the map does this rung paint?
+
+    Cells rather than forecasts for the same reason the artifact table uses
+    them: a GEOGLOWS reach crosses several hexagons while a GloFAS pixel sits in
+    one, so a forecast count compares the models' reporting habits and a cell
+    count compares what they put on the map. Resolution 6, the base resolution,
+    counted once per release however many days a cell is flagged on.
     """
-    out = {label: {} for label in LABELS.values()}
+    flows = {label: {} for label in LABELS.values()}
+    cells = {label: {} for label in LABELS.values()}
     missing = {label: 0 for label in LABELS.values()}
     seen = {label: 0 for label in LABELS.values()}
     for release in releases:
-        path = os.path.join(C.processed_dir(release), C.PROCESSED["forecasts"])
-        with open(path, encoding="utf-8") as fh:
+        root = C.processed_dir(release)
+        with open(os.path.join(root, C.PROCESSED["forecasts"]),
+                  encoding="utf-8") as fh:
             table = json.load(fh)
         col = {name: n for n, name in enumerate(table["columns"])}
+        rung = {}                      # forecast_uid -> (label, return period)
         for row in table["rows"]:
             label = LABELS.get(row[col["model"]])
             if label is None:
@@ -82,8 +105,30 @@ def flows(releases):
                 # dropping it would understate GloFAS by its entire volume.
                 missing[label] += 1
                 flow = None
-            out[label].setdefault(rp, []).append(flow)
-    return out, missing, seen
+            flows[label].setdefault(rp, []).append(flow)
+            rung[row[col["forecast_uid"]]] = (label, rp)
+
+        here = {}                      # (label, rp) -> set of base-res cells
+        with open(os.path.join(root, C.PROCESSED["cell_index"]),
+                  encoding="utf-8") as fh:
+            index = json.load(fh)
+        icol = {name: n for n, name in enumerate(index["columns"])}
+        base = str(C.BASE_RES)
+        for row in index["rows"]:
+            if str(row[icol["res"]]) != base:
+                continue
+            key = rung.get(row[icol["forecast_uid"]])
+            if key is None:
+                continue
+            here.setdefault(key, set()).add(row[icol["h3_id"]])
+        # Every rung this release spoke at gets an entry, including the zeros:
+        # a rung that is empty on four mornings and busy on one has a median of
+        # zero, and that is the honest answer.
+        for label in LABELS.values():
+            for rp in flows[label]:
+                n = len(here.get((label, rp), ()))
+                cells[label].setdefault(rp, []).append(n)
+    return flows, cells, missing, seen
 
 
 def blacked_out(releases):
@@ -100,18 +145,20 @@ def blacked_out(releases):
     return out
 
 
-def rows_for(by_rp, cut=None):
+def rows_for(by_rp, by_cells=None, cut=None):
+    by_cells = by_cells or {}
     rows = []
     for rp in sorted(by_rp, key=lambda x: float(x)):
         vals = by_rp[rp]
         v = sorted(x for x in vals if x is not None)
+        counts = by_cells.get(rp) or []
         # Flood Hub publishes "2.0" where GEOGLOWS publishes "2". Coercing
         # through float drops the trailing zero without flattening a genuine
         # fraction, so a 1.5-year band would still read "1.5-year".
         n = float(rp)
         rows.append([
             f"{n:g}-year",
-            f"{len(vals):,}",
+            f"{statistics.median(counts):,.0f}" if counts else "\u2014",
             f"{statistics.median(v):,.1f}" if v else "\u2014",
         ])
     return rows
@@ -153,7 +200,12 @@ def write_tex(path, blocks, releases, note):
 \\caption[Discharge against return period]{{%
   \\textbf{{Discharge against return period.}}
   Every forecast day of {len(releases)} releases ({releases[0]} to
-  {releases[-1]}), pooled. Read down the median column: if the climatology
+  {releases[-1]}). \\emph{{Median cells}} is how much map a rung paints on a
+  typical morning --- the count of base-resolution cells carrying a forecast at
+  that rung, taken per release and medianed across them, so it does not grow
+  with the length of the archive. \\emph{{Median flow}} is pooled across every
+  release and forecast day, because the rarer rungs carry too few forecasts in
+  one day to median honestly. Read down it: if the climatology
   behind a return period is sound, a rarer event carries \\emph{{more}} water.
   Where the median falls as the return period rises, the return period is not
   measuring what it claims --- the same defect as the blackout described above,
@@ -180,8 +232,8 @@ def build(args):
         sys.exit(f"No releases on or after {args.since}. "
                  f"The newest is {every[-1]}.")
 
-    by_model, missing, seen = flows(releases)
-    blocks = [(label, rows_for(by_model[label]))
+    by_model, by_cells, missing, seen = measure(releases)
+    blocks = [(label, rows_for(by_model[label], by_cells[label]))
               for label in LABELS.values() if by_model[label]]
     if not blocks:
         sys.exit("No forecasts with both a flow and a return period.")

@@ -58,6 +58,9 @@ set +a
 FEWS_ROOT="${FEWS_ROOT:-$SCRIPT_DIR}"
 LOG_DIR="${LOG_DIR:-$FEWS_ROOT/logs}"
 DRY_RUN=""
+# Set by the publish step at the end; read by the final summary either way.
+PUBLISH_RC=0
+GZDIR=""
 [ "${1:-}" = "--dry-run" ] && DRY_RUN="--dry-run"
 
 # ---- logging ---------------------------------------------------------------
@@ -102,7 +105,9 @@ if [ -d "$LOCK" ]; then
   rm -rf "$LOCK"
 fi
 mkdir "$LOCK" && echo $$ > "$LOCK/pid"
-trap 'rm -rf "$LOCK"' EXIT     # runs however we leave, including on failure
+# ${GZDIR:+"$GZDIR"} expands to the gzip scratch folder if one was made and to
+# nothing at all if it was not, so `rm` is never handed an empty argument.
+trap 'rm -rf "$LOCK" ${GZDIR:+"$GZDIR"}' EXIT   # runs however we leave
 
 # ---- grace period ----------------------------------------------------------
 # A scheduled run you are watching and do not want can be stopped here.
@@ -147,10 +152,111 @@ echo "--- steps 2-5: build the release ------------------------------"
 python "$FEWS_ROOT/backend/daily/run_daily.py" \
   || fail "steps 2-5 (build)"
 
-# --- publish to S3 -------------------------------------------------
-# Not written yet. When it is, it goes here, and it must upload the release
-# folder BEFORE the pointer — a viewer who loads in between would otherwise get
-# a half-uploaded release, and a truncated CSV parses fine.
+# --- step 6: publish to S3 -------------------------------------
+# By now the release is on disk and the local pointer already names it, so a
+# failure here is not a failed morning — it is a morning whose results did not
+# reach the web. Nothing is rolled back; it is reported loudly and the script
+# ends with exit code 3, so whatever watches this run can tell "the build
+# broke" from "the build worked but the world cannot see it".
+#
+# Set S3_BUCKET in variables.env to turn the step on. Left blank — which is
+# what you want on a laptop — the whole block is skipped.
+if [ -n "${S3_BUCKET:-}" ]; then
+  echo
+  echo "--- step 6: publish to S3 -------------------------------------"
+  command -v s5cmd >/dev/null 2>&1 || fail "'s5cmd' is not on the PATH"
+
+  # The same precedence config.py uses, so the shell and the python never
+  # disagree about where the data lives.
+  DATA_OUT="${FEWS_OUTPUT:-${FEWS_DATA:-$FEWS_ROOT/fews4all_data}}"
+
+  # Which release did the build just make current? The pointer says so.
+  # "2026-11-30" has to become "2026/11/30": ${REL//-//} replaces EVERY "-"
+  # with "/". A single slash — ${REL/-//} — would replace only the first.
+  REL="$(cat "$DATA_OUT/current_release.txt")"
+  REL_DIR="$DATA_OUT/${REL//-//}"
+  S3_REL="$S3_BUCKET/${REL//-//}"
+  [ -d "$REL_DIR/processed" ] || fail "no processed/ folder at $REL_DIR"
+
+  # A bucket with ACLs disabled rejects --acl outright, so this is a setting
+  # rather than a hard-coded flag. ACL=() makes an ARRAY, which is how bash
+  # passes "either these two words or no word at all" — a plain variable would
+  # leave an empty argument behind, and s5cmd would choke on it.
+  ACL=()
+  [ -n "${S3_ACL:-}" ] && ACL=(--acl "$S3_ACL")
+
+  # S3_DRY=1 makes s5cmd print what it would do and upload nothing. It is a
+  # GLOBAL flag, so it goes before the subcommand (s5cmd --dry-run sync ...),
+  # not after it. Worth running once on a new machine before the first real
+  # morning. The gzip mirror is still built, so you also see the sizes.
+  DRY=()
+  [ "${S3_DRY:-0}" = "1" ] && DRY=(--dry-run)
+
+  # S3 never compresses on the way out: the bytes you upload are the bytes it
+  # serves. So upload bytes that are ALREADY gzipped, under the ordinary names
+  # (day_00.json, not day_00.json.gz), labelled Content-Encoding: gzip. The
+  # browser unpacks them and the app never knows. 46 MB becomes 5 MB, which is
+  # the difference between a usable map and a slow one on a phone.
+  #
+  # mktemp -d makes a scratch folder with a name nothing else can collide with;
+  # the EXIT trap set further up removes it however this script ends.
+  GZDIR="$(mktemp -d)"
+  for f in "$REL_DIR"/processed/*; do
+    [ -f "$f" ] || continue
+    gzip -9 -c "$f" > "$GZDIR/$(basename "$f")" || fail "could not gzip $f"
+  done
+  echo "  gzip  $(du -sh "$REL_DIR/processed" | cut -f1) ->" \
+       "$(du -sh "$GZDIR" | cut -f1)"
+
+  # 1. the processed folder — the only thing the app actually fetches.
+  #    --delete removes whatever is in the bucket under THIS release's
+  #    processed/ and no longer in the folder, which is how a rerun that
+  #    produces fewer day files stops leaving stale ones behind. It cannot
+  #    reach outside the prefix it is handed.
+  if ! s5cmd "${DRY[@]}" --profile "$S3_PROFILE" sync --delete "${ACL[@]}" \
+       --content-encoding gzip "$GZDIR/" "$S3_REL/processed/"; then
+    echo "  FAILED  processed/ did not upload" >&2
+    PUBLISH_RC=3
+  fi
+
+  # 2. the raw downloads — the archive. Nothing fetches these. No --delete,
+  #    because an archive should never be thinned out on the strength of one
+  #    rerun, and no gzip, because netCDF is already compressed. Set S3_RAWS=0
+  #    to keep them local.
+  if [ "${S3_RAWS:-1}" = "1" ] && [ -d "$REL_DIR/raw_downloads" ]; then
+    if ! s5cmd "${DRY[@]}" --profile "$S3_PROFILE" sync "${ACL[@]}" \
+         "$REL_DIR/raw_downloads/" "$S3_REL/raw_downloads/"; then
+      echo "  FAILED  raw_downloads/ did not upload" >&2
+      PUBLISH_RC=3
+    fi
+  fi
+
+  # 3. the pointers, LAST, and only if the release itself got there. These two
+  #    files are what sends a viewer at a release folder. Publishing them over
+  #    a folder that is still uploading points people at half a release — and
+  #    a truncated CSV parses fine, it just quietly has fewer rows. Left
+  #    uncompressed: one of them is 11 bytes, and gzip would make it bigger.
+  if [ "$PUBLISH_RC" = "0" ]; then
+    for p in current_release.txt releases.json; do
+      if ! s5cmd "${DRY[@]}" --profile "$S3_PROFILE" cp "${ACL[@]}" \
+           "$DATA_OUT/$p" "$S3_BUCKET/$p"; then
+        echo "  FAILED  $p did not upload" >&2
+        PUBLISH_RC=3
+      fi
+    done
+  else
+    echo "  held    pointers not moved — the bucket still serves the last" \
+         "release that uploaded cleanly" >&2
+  fi
+
+  if [ "$PUBLISH_RC" = "0" ]; then
+    echo "  done  $S3_REL"
+  fi
+fi
 
 echo
+if [ "$PUBLISH_RC" != "0" ]; then
+  echo "Built, but NOT published — $(date -u '+%Y-%m-%d %H:%M:%S')Z"
+  exit "$PUBLISH_RC"
+fi
 echo "Done — $(date -u '+%Y-%m-%d %H:%M:%S')Z"

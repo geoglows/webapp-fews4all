@@ -1,3 +1,4 @@
+import {TILES_BASE} from "./sources.js";
 // Constants: severity ordering, color ramps, model and dataset wording, and every
 // MapLibre source/layer id. Pure data — no state, no map, no DOM.
 
@@ -257,7 +258,10 @@ export const STREAM_ORDER_FIELD = "strahlerOrder";
 // archive resolves where the static tier keeps it. For production, serve
 // backend/static/tiles/ from somewhere real and repoint this — it is the only
 // place the archive is named.
-export const STREAMS_TILES_URL = "pmtiles:///backend/static/tiles/streams.pmtiles";
+// Through TILES_BASE, so the stream network and the hexagon archive move
+// together. The name is fixed; only where it is served from is a deployment
+// decision, and that lives in sources.js with the rest of them.
+export const STREAMS_TILES_URL = `pmtiles://${TILES_BASE}streams.pmtiles`;
 // River Forecast System v3's own river styling, taken from its streams.js rather
 // than approximated: the blue is its STANDARD_COLOR, and the width ramp is its
 // WIDTH_BASE/WIDTH_MAX across ORDER_DOMAIN, scaled by its zoom stops. Keying width

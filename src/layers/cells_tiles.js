@@ -25,6 +25,7 @@
 //   Resolution switching is MapLibre's. Each resolution has its own source and
 //   its own zoom band, so there is no zoomend handler swapping data — the map
 //   simply stops requesting one archive and starts requesting the next.
+import {archiveUrl} from "../sources.js";
 import {cellToBoundary, cellToLatLng} from "h3-js";
 import {CONCUR_COUNTS, EMPHASIS, PANEL_MODELS, EMPTY_FC, SEV_KEYS, hoverFill, selectedFill} from "../config.js";
 import {applyLayerOrder, map, registerPointerSource, registerTooltipLayers, updateResReadout} from "../map.js";
@@ -492,8 +493,14 @@ export function build(rel) {
   setPalettes(rel.rules.palettes);
   setModelPalettes(rel.rules.models);
 
+  // The archive's LOCATION is resolved here, not in release.js and not in the
+  // release file. step5 stamps a url into every release.json at publish time, so
+  // the forty-odd releases already on disk all name the dev-server path; serving
+  // from a bucket would strand every one of them the moment you stepped back
+  // past the changeover. The release says which archive it wants, the deployment
+  // says where archives live. See archiveUrl in sources.js.
   for (const [id, def] of Object.entries(rel.rules.sources || {})) {
-    if (!map.getSource(id)) map.addSource(id, def);
+    if (!map.getSource(id)) map.addSource(id, {...def, url: archiveUrl(def.url)});
   }
 
   for (const layer of rel.rules.layers || []) {
