@@ -209,6 +209,10 @@ if [ -n "${S3_BUCKET:-}" ]; then
   # leave an empty argument behind, and s5cmd would choke on it.
   ACL=()
   [ -n "${S3_ACL:-}" ] && ACL=(--acl "$S3_ACL")
+  # Both arrays below are expanded as ${name[@]+"${name[@]}"} rather than the
+  # tidier "${name[@]}". macOS still ships bash 3.2, and there an EMPTY array
+  # expanded under `set -u` counts as an unbound variable and kills the run.
+  # The +-form expands to nothing when the array is empty, and works on both.
 
   # S3_DRY=1 makes s5cmd print what it would do and upload nothing. It is a
   # GLOBAL flag, so it goes before the subcommand (s5cmd --dry-run sync ...),
@@ -243,7 +247,7 @@ if [ -n "${S3_BUCKET:-}" ]; then
   #    objects that failed and still exits 0, so a release missing three day
   #    files would look like a clean upload and the pointers would move on top
   #    of it. With it, one bad object fails the sync and the pointers are held.
-  if ! "$S5CMD" "${DRY[@]}" --profile "$S3_PROFILE" sync --delete --exit-on-error "${ACL[@]}" \
+  if ! "$S5CMD" ${DRY[@]+"${DRY[@]}"} --profile "$S3_PROFILE" sync --delete --exit-on-error ${ACL[@]+"${ACL[@]}"} \
        --content-encoding gzip "$GZDIR/" "$S3_REL/processed/"; then
     echo "  FAILED  processed/ did not upload" >&2
     PUBLISH_RC=3
@@ -254,7 +258,7 @@ if [ -n "${S3_BUCKET:-}" ]; then
   #    rerun, and no gzip, because netCDF is already compressed. Set S3_RAWS=0
   #    to keep them local.
   if [ "${S3_RAWS:-1}" = "1" ] && [ -d "$REL_DIR/raw_downloads" ]; then
-    if ! "$S5CMD" "${DRY[@]}" --profile "$S3_PROFILE" sync --exit-on-error "${ACL[@]}" \
+    if ! "$S5CMD" ${DRY[@]+"${DRY[@]}"} --profile "$S3_PROFILE" sync --exit-on-error ${ACL[@]+"${ACL[@]}"} \
          "$REL_DIR/raw_downloads/" "$S3_REL/raw_downloads/"; then
       echo "  FAILED  raw_downloads/ did not upload" >&2
       PUBLISH_RC=3
@@ -275,7 +279,7 @@ if [ -n "${S3_BUCKET:-}" ]; then
   #    change every day.
   if [ "$PUBLISH_RC" = "0" ]; then
     for p in current_release.txt releases.json; do
-      if ! "$S5CMD" "${DRY[@]}" --profile "$S3_PROFILE" cp "${ACL[@]}" \
+      if ! "$S5CMD" ${DRY[@]+"${DRY[@]}"} --profile "$S3_PROFILE" cp ${ACL[@]+"${ACL[@]}"} \
            --cache-control "no-cache" \
            "$DATA_OUT/$p" "$S3_BUCKET/$p"; then
         echo "  FAILED  $p did not upload" >&2
