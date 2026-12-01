@@ -183,7 +183,13 @@ fi
 if [ -n "${S3_BUCKET:-}" ]; then
   echo
   echo "--- step 6: publish to S3 -------------------------------------"
-  command -v s5cmd >/dev/null 2>&1 || fail "'s5cmd' is not on the PATH"
+  # S5CMD can be a bare name found on the PATH, or a full path to the binary.
+  # A full path is the safer setting on a machine where cron runs this: a
+  # scheduled job inherits almost no PATH, so "it works when I type it" and
+  # "it works at 06:00" are genuinely different questions.
+  S5CMD="${S5CMD:-s5cmd}"
+  command -v "$S5CMD" >/dev/null 2>&1 \
+    || fail "s5cmd not found as '$S5CMD' — set S5CMD in variables.env to its full path"
 
   # The same precedence config.py uses, so the shell and the python never
   # disagree about where the data lives.
@@ -232,7 +238,12 @@ if [ -n "${S3_BUCKET:-}" ]; then
   #    processed/ and no longer in the folder, which is how a rerun that
   #    produces fewer day files stops leaving stale ones behind. It cannot
   #    reach outside the prefix it is handed.
-  if ! s5cmd "${DRY[@]}" --profile "$S3_PROFILE" sync --delete "${ACL[@]}" \
+  #
+  #    --exit-on-error matters more than it looks: without it s5cmd prints the
+  #    objects that failed and still exits 0, so a release missing three day
+  #    files would look like a clean upload and the pointers would move on top
+  #    of it. With it, one bad object fails the sync and the pointers are held.
+  if ! "$S5CMD" "${DRY[@]}" --profile "$S3_PROFILE" sync --delete --exit-on-error "${ACL[@]}" \
        --content-encoding gzip "$GZDIR/" "$S3_REL/processed/"; then
     echo "  FAILED  processed/ did not upload" >&2
     PUBLISH_RC=3
@@ -243,7 +254,7 @@ if [ -n "${S3_BUCKET:-}" ]; then
   #    rerun, and no gzip, because netCDF is already compressed. Set S3_RAWS=0
   #    to keep them local.
   if [ "${S3_RAWS:-1}" = "1" ] && [ -d "$REL_DIR/raw_downloads" ]; then
-    if ! s5cmd "${DRY[@]}" --profile "$S3_PROFILE" sync "${ACL[@]}" \
+    if ! "$S5CMD" "${DRY[@]}" --profile "$S3_PROFILE" sync --exit-on-error "${ACL[@]}" \
          "$REL_DIR/raw_downloads/" "$S3_REL/raw_downloads/"; then
       echo "  FAILED  raw_downloads/ did not upload" >&2
       PUBLISH_RC=3
@@ -255,9 +266,17 @@ if [ -n "${S3_BUCKET:-}" ]; then
   #    a folder that is still uploading points people at half a release — and
   #    a truncated CSV parses fine, it just quietly has fewer rows. Left
   #    uncompressed: one of them is 11 bytes, and gzip would make it bigger.
+  #
+  #    "no-cache" does not mean "do not cache" — it means "check with the
+  #    server before reusing this". Without any Cache-Control header a browser
+  #    may invent its own freshness window, and a viewer holding a cached
+  #    pointer would keep seeing yesterday's release after today's went up.
+  #    The release files underneath need no such header: their names already
+  #    change every day.
   if [ "$PUBLISH_RC" = "0" ]; then
     for p in current_release.txt releases.json; do
-      if ! s5cmd "${DRY[@]}" --profile "$S3_PROFILE" cp "${ACL[@]}" \
+      if ! "$S5CMD" "${DRY[@]}" --profile "$S3_PROFILE" cp "${ACL[@]}" \
+           --cache-control "no-cache" \
            "$DATA_OUT/$p" "$S3_BUCKET/$p"; then
         echo "  FAILED  $p did not upload" >&2
         PUBLISH_RC=3
