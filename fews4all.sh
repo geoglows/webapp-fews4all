@@ -65,11 +65,13 @@ GZDIR=""
 # release that is already current. Two uses: testing the upload without waiting
 # for a morning, and re-publishing after a run that built fine but exited 3.
 PUBLISH_ONLY=0
+PUBLISH_DATE=""
 case "${1:-}" in
   "")             ;;
   --dry-run)      DRY_RUN="--dry-run" ;;
-  --publish-only) PUBLISH_ONLY=1 ;;
-  *) echo "usage: $(basename "$0") [--dry-run | --publish-only]" >&2; exit 2 ;;
+  --publish-only) PUBLISH_ONLY=1; PUBLISH_DATE="${2:-}" ;;
+  *) echo "usage: $(basename "$0") [--dry-run | --publish-only [YYYY-MM-DD]]" >&2
+     exit 2 ;;
 esac
 
 # ---- logging ---------------------------------------------------------------
@@ -198,7 +200,19 @@ if [ -n "${S3_BUCKET:-}" ]; then
   # Which release did the build just make current? The pointer says so.
   # "2026-11-30" has to become "2026/11/30": ${REL//-//} replaces EVERY "-"
   # with "/". A single slash — ${REL/-//} — would replace only the first.
-  REL="$(cat "$DATA_OUT/current_release.txt")"
+  # With no date, publish whatever the local pointer says is current — the
+  # normal morning. With a date, publish that release instead and leave the
+  # pointers alone, which is what a backfill of older releases needs: pushing
+  # 2026-10-20 must never move the live pointer backwards.
+  if [ -n "$PUBLISH_DATE" ]; then
+    case "$PUBLISH_DATE" in
+      [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;;
+      *) fail "expected a date as YYYY-MM-DD, got '$PUBLISH_DATE'" ;;
+    esac
+    REL="$PUBLISH_DATE"
+  else
+    REL="$(cat "$DATA_OUT/current_release.txt")"
+  fi
   REL_DIR="$DATA_OUT/${REL//-//}"
   S3_REL="$S3_BUCKET/${REL//-//}"
   [ -d "$REL_DIR/processed" ] || fail "no processed/ folder at $REL_DIR"
@@ -277,7 +291,9 @@ if [ -n "${S3_BUCKET:-}" ]; then
   #    pointer would keep seeing yesterday's release after today's went up.
   #    The release files underneath need no such header: their names already
   #    change every day.
-  if [ "$PUBLISH_RC" = "0" ]; then
+  if [ -n "$PUBLISH_DATE" ]; then
+    echo "  pointers untouched — $REL was published by name, not as current"
+  elif [ "$PUBLISH_RC" = "0" ]; then
     for p in current_release.txt releases.json; do
       if ! "$S5CMD" ${DRY[@]+"${DRY[@]}"} --profile "$S3_PROFILE" cp ${ACL[@]+"${ACL[@]}"} \
            --cache-control "no-cache" \
