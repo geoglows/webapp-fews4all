@@ -4,16 +4,27 @@
 // it if the data ever moves.
 //
 // Everything comes from one release folder under OUTPUT_BASE and one archive
-// folder under TILES_BASE. To serve from a different origin — an S3 bucket, a
-// CDN — set the two environment variables below and every file follows, because
-// they are all addressed relative to one or the other.
+// folder under TILES_BASE, so there is a single place to repoint if the data
+// ever moves again.
 //
-// Environment rather than an edit: the dev server wants the local paths and a
-// deployment wants the bucket, and a constant that has to be changed by hand
-// before a build is a constant someone ships wrong. Vite replaces
-// `import.meta.env.VITE_*` at build time from .env, .env.production or the
-// shell, so `VITE_DATA_BASE=https://…/fews4all/ npm run build` is the whole
-// deployment story.
+// Both default to the public CDN in front of the S3 bucket, because that is
+// where the data now lives: the pipeline publishes there every morning, and it
+// is the only copy visible to any machine other than the two that run the
+// pipeline. So a fresh clone reads real data with no configuration at all, and
+// the mistake that used to be easy — building without the variables set and
+// shipping a bundle that points at a folder only your laptop has — cannot
+// happen by omission any more.
+//
+// To read a local fews4all_data instead, on a machine that has one, put this in
+// a .env.local (Vite reads it in every mode, and git ignores it):
+//
+//     VITE_DATA_BASE=/fews4all_data/
+//     VITE_TILES_BASE=/backend/static/tiles/
+//
+// Still environment rather than an edit, because a constant someone has to
+// change by hand before a build is a constant someone ships wrong. Vite
+// replaces `import.meta.env.VITE_*` at build time from .env, .env.local or the
+// shell.
 //
 // The guard matters: `import.meta.env` exists under Vite and is undefined under
 // plain node, and `node --test` imports this file through config.js. Reaching
@@ -26,16 +37,17 @@ const asBase = (value, fallback) => {
   return v.endsWith("/") ? v : v + "/";
 };
 
-// One forecast release's delivered tables. The default is the dev-server path —
-// Vite serves the project root, so fews4all_data resolves while `npm run dev`
-// is running.
-export const OUTPUT_BASE = asBase(ENV.VITE_DATA_BASE, "/fews4all_data/");
+// One forecast release's delivered tables, published each morning by step 6 of
+// fews4all.sh.
+export const OUTPUT_BASE = asBase(
+  ENV.VITE_DATA_BASE, "https://cdn.apps.geoglows.org/fews4all/");
 
 // The vector tile archives: the hexagon geometry and the stream network. They
 // are NOT under OUTPUT_BASE — they belong to no release, change only when the
 // cell universe or the river network changes, and are several gigabytes, so
 // they sit in their own place and are addressed separately.
-export const TILES_BASE = asBase(ENV.VITE_TILES_BASE, "/backend/static/tiles/");
+export const TILES_BASE = asBase(
+  ENV.VITE_TILES_BASE, "https://cdn.apps.geoglows.org/fews4all/static/");
 
 /* The archive a release's layer row is asking for, resolved HERE rather than
  * trusted as written.

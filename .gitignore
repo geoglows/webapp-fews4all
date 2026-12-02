@@ -68,6 +68,10 @@ backend/static/tiles/
 
 # Local settings for fews4all.sh; may hold API keys.
 variables.env
+
+# Per-machine Vite overrides, e.g. pointing the app back at a local
+# fews4all_data instead of the published CDN.
+.env.local
 .fews4all.lock
 backend/static/ref/flash_polygons.json
 backend/static/ref/flood_hub_gauge_models.json
