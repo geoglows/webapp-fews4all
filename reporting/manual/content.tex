@@ -1,0 +1,560 @@
+% !TEX root = main.tex
+%
+% This file is \input by main.tex and has no preamble of its own, so it cannot
+% be built on its own. The line above tells the editor which file IS the root,
+% so building or previewing from here acts on main.tex. Any further section
+% files added later need the same line.
+
+% Unnumbered, so the numbered sections start at Models the way the Word
+% original had them. \addcontentsline puts it in the table of contents
+% anyway, which \section* on its own does not.
+\section*{Introduction}\label{introduction}
+\addcontentsline{toc}{section}{Introduction}
+
+The Flood Early Warning System for All (FEWS4All) is an application which combines different river and flash flood forecasting models to highlight the likely locations of where a flood will occur.
+FEWS4All pools data from multiple flood forecasting models into shared attributes, such as severity, into one easy-to-read map.
+These attributes are used to flag any potential extreme flood event in an area, which can then be explored in the FEWS4All application.
+Because a flagged event may be predicted by a single model or corroborated by several, FEWS4All also conveys how much agreement stands behind each warning.
+Each flagged area will also include the potential impact using sources such as Open Street Maps (OSM) for infrastructure.
+Everyday, new forecasts are published and the FEWS4All application is updated to reflect the latest data.
+This user manual describes the FEWS4All application, its features, and how to use it to explore the latest flood forecasts.
+
+
+\section{Models, Data, and Packages Used}\label{models-data-and-packages-used}
+
+\subsection{Models Integrated}\label{models-integrated}
+
+FEWS4All is model-agnostic: each source is normalized to the same severity scale and drawn on the same grid.
+What differs is the geometry each model publishes on, and how each model decides that a threshold has been crossed.
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.1603}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.2778}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.5620}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Model
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Publisher
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Role in FEWS4All
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+GEOGLOWS & BYU Hydroinformatics \& the GEOGLOWS initiative (ECMWF-driven) & Global streamflow forecast on \textasciitilde7M reaches. Severity from return period; a flagged reach joins through the crosswalk to every cell it crosses, so it arrives as a line, not a point. \\
+GloFAS & Copernicus Emergency Management Service (European Commission) & Global riverine flood forecast, read from three 0.05° ensemble-count grids rather than the reporting points. One forecast per cell, taking the worst pixel in it. \\
+Flood Hub & Google & AI gauge forecasts on published severity tiers, each gauge spread onto the river reach it stands on. Also supplies the flash-flood polygons. \\
+\end{longtable}
+
+GEOGLOWS over-reports flooding over one region, and those forecasts are drawn rather than hidden --- see \S\ref{withheld-geoglows}, \emph{A known gap: inflated GEOGLOWS return periods}, for what the artifact is and why it is left visible.
+
+What that means in practice is uneven. Table~\ref{tab:model-coverage} measures it on the delivered releases: GEOGLOWS and GloFAS each carry something between a third and two thirds of the river alerts issued for a given day, while Flood Hub contributes a fraction of a percent, since it can only speak where a gauge stands --- and on several of the days measured it issued no day-0 forecast at all, which the table notes beneath itself.
+The severity mix is steadier than the volumes: both of the large models place roughly four fifths of their alerts on the warning rung, and neither has put more than a sixteenth on extreme.
+The figures are ranges rather than averages because the spread is the point: a measure that barely moves across a week is a property of the system, while Flood Hub\textquotesingle s wide bands are a handful of alerts a day moving one at a time.
+Regenerate the table with \texttt{reporting/stats/model\_coverage.py}, which re-derives it from whatever releases are on disk.
+
+\input{../out/tables/model-coverage}
+
+A week\textquotesingle s range says how steady that split is, not how it came to be.
+Figure~\ref{fig:coverage-trend} runs the same measure back to the first release the forecaster produced, and answers the other question.
+Two things in it are worth knowing before reading any of the coverage numbers: GEOGLOWS steps up roughly tenfold part way along, which is not weather but the step-2 correction described in \S\ref{how-each-model-reaches-the-grid}, and Flood Hub falls to nothing in the most recent releases, which is its own gauges publishing windows that begin after the day the map opens.
+Nothing drawn in the shaded band is comparable with what follows it.
+
+\input{../out/figures/coverage-trend}
+
+\subsection{Boundaries, Context, and Exposure Data}\label{boundaries-context-and-exposure-data}
+
+Beyond the forecasts, FEWS4All draws on open geospatial datasets for the map units, the context layer, the exposure estimates, and the base maps.
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.2350}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.2457}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.5192}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Dataset
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Source
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Use
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+H3 (resolutions 3--6) & Uber & The map units. Resolution 6 is where everything is decided; 3--5 are rollups for zoomed-out views. Geometry is served as a PMTiles archive, one layer per resolution. \\
+GEOGLOWS V3 streams (TDX-Hydro) & GEOGLOWS & The river network context layer, served as vector tiles and filterable by Strahler order. Its topology also settles which reach speaks for a hexagon holding several. \\
+HydroRIVERS (v10) & HydroSHEDS & Flood Hub\textquotesingle s own network. Its HYBAS\_L12 column is what Flood Hub gauge ids join on, which is how a gauge is matched to the reach it sits on. \\
+geoBoundaries CGAZ (ADM0/1/2) & geoBoundaries (W\&M geoLab) & Administrative names behind each forecast\textquotesingle s ``Near'' label, cascaded ADM2 → ADM1 → ADM0. \\
+Flash-flood polygons & Google Flood Hub & Flash-flood extents on two likelihood tiers, ``likely'' and ``highly likely''. Not gridded --- they keep their own geometry end to end. \\
+Population & WorldPop & Population exposure per flagged cell. \\
+Buildings, roads, railways & OpenStreetMap & Infrastructure exposure per flagged cell. \\
+Farmland / land cover & ESA WorldCover & Farmland exposure per flagged cell. \\
+Base maps & Esri, OpenStreetMap, USGS, OpenTopoMap & Selectable background imagery (see 2.3). \\
+\end{longtable}
+
+\subsection{Software Packages}\label{software-packages}
+
+The pipeline is Python; the front end is a small Vite-built web app.
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.2457}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.1389}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.6154}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Package
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Side
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Use
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+h3 (h3-py) & Back end & Binning to H3 cells, parent lookups, ring searches. \\
+numpy & Back end & The HydroRIVERS topology as sorted columns with binary-search lookup; the GloFAS grids. \\
+pandas & Back end & Bulk table loads where a per-row Python loop would be too slow. \\
+netCDF4 & Back end & Reads the GloFAS ensemble-count grids. \\
+pyarrow & Back end & Streams the impact parquet layers in batches. \\
+pyogrio & Back end & Reads the geoBoundaries geopackages and the shapefiles. \\
+GDAL (ogr2ogr) & Back end & Converts cell geometry to PMTiles in the static build. \\
+MapLibre GL JS & Front end & Renders the map, its sources, layers and controls. \\
+pmtiles & Front end & Reads the tile archives over HTTP range requests. \\
+h3-js & Front end & Cell centers and boundaries, computed in the browser. \\
+Tailwind CSS & Front end & Styling of the header, side panel and controls. \\
+Vite & Front end & Bundles and serves the app; produces the deployable build. \\
+heroicons, Calcite & Front end & The inline SVG icons used across the UI. \\
+\end{longtable}
+
+\section{Interface Features}\label{interface-features}
+
+The interface is a full-screen map with a results panel on the right.
+The sections below describe each element you can interact with.
+
+\subsection{The map}\label{the-map}
+
+Flagged areas are those where at least one model forecasts flooding; the rest of the world is left as plain base map.
+Which H3 resolution is drawn follows the zoom, and the current one is reported in the bottom-left corner.
+Attribution for the base map and any context layer sits in the bottom-right.
+
+\subsection{Severity and color}\label{severity-and-color}
+
+Every model is mapped to the same three rungs, so one color scale serves all of them.
+Brightness within a ramp carries severity; hue carries which model saw it, or --- if you ask for it --- how many models agree.
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.2564}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 2\tabcolsep) * \real{0.7436}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Legend item
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Meaning
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+Warning & Lowest rung: 2-year return period or greater. \\
+Danger & Middle rung: 5-year return period or greater. \\
+Extreme & Highest rung: 20-year return period or greater. \\
+2 models / 3 models & Shown only when ``Color concurrence separately'' is on. Cells that two --- or all three --- models agree on, drawn in a ramp of their own. Both start red; give them different ramps to tell the counts apart. \\
+\end{longtable}
+
+All three models open on the same amber ramp.
+While they share one, the heat map is drawn as a single surface; the moment you give a model a color of its own it gets a surface of its own, because two surfaces in the same hue would darken where they overlap and draw a seam that means nothing about the data.
+
+\subsection{Map controls}\label{map-controls}
+
+A pointer tool sits in the top-left under the zoom buttons, and four stacked icon buttons in the top-right each open a dropdown.
+Opening one closes the others, and hovering an icon shows its name.
+
+\begin{itemize}
+\item
+  \textbf{Pan / Select:} switches what a drag and a click do. Select is the normal map --- hover reads out, click fills the panel. Pan is the same map with both switched off, so dragging across the world cannot pick something up by accident.
+\item
+  \textbf{Base Map Layers:} switches the background imagery: Light grey, Dark grey, Imagery, Imagery + labels and Topographic (all Esri), Topographic (USGS), OpenStreetMap, and OpenTopoMap. The forecast overlay stays the same; only the backdrop changes.
+\item
+  \textbf{Views:} named combinations of the two menus below, applied in one click --- see 2.4.
+\item
+  \textbf{Display Options:} everything about how the map is drawn, in three tabs --- see 2.5.
+\item
+  \textbf{Filters:} everything about which forecasts reach the map --- see 2.6.
+\end{itemize}
+
+\subsection{Views}\label{views}
+
+Everything a view does can be reached by hand in the two menus below it.
+The point is that reaching a useful combination means knowing which four controls across two menus to touch, and in what order; most readers never discover that the map can answer ``where do all three models agree'' at all.
+A view is not new capability, it is the capability named.
+
+\begin{itemize}
+\item
+  \textbf{Default:} severity everywhere, every model, nothing hidden. What the app opens on.
+\item
+  \textbf{Everything:} a color per model --- GEOGLOWS orange, Flood Hub blue, GloFAS green --- with agreement in a color of its own, and the flash overlay switched on.
+\item
+  \textbf{2 models agree:} hides anything a single model saw alone. Two-model and three-model areas stay apart, in purple and red --- ``at least two'' includes three, so the stronger case is still drawn.
+\item
+  \textbf{3 models agree:} only the areas every model saw, in inferno. The floor is the number of models rather than a literal three, so it still means ``all of them'' if a fourth is ever added.
+\item
+  \textbf{Extreme only:} the worst rung alone, however many models saw it.
+\item
+  \textbf{Flash focus:} the flash overlay on its own, river models off.
+\end{itemize}
+
+A view writes to Display Options \emph{and} Filters, because the combinations worth naming do not respect the line between them: ``3 models agree'' is a filter and a color choice and is useless as either half.
+Each one restores both menus to their defaults first and then sets only what it is about, so a view means the same thing whatever was on screen before it.
+Touching either menu afterwards clears the name and the list reads ``Custom'' --- the map has stopped matching the label, so the label goes.
+
+\subsection{Display Options}\label{display-options}
+
+Three tabs: River, Flash, and Context.
+A ``Restore defaults'' button at the foot returns every setting on all three to its opening value; it does not touch the filters, which have a reset of their own.
+
+\begin{itemize}
+\item
+  \textbf{River --- Flagged area type:} one checkbox, ``Draw severity as heat''. On, the cells become a blurred surface; off, they are drawn as hexagons. Whichever is on, the other\textquotesingle s settings are hidden rather than left to do nothing.
+\item
+  \textbf{River --- Colors:} one ramp per model. While the models agree on a ramp only the ``All models'' row is shown, with a link to open the three; they open themselves as soon as the ramps differ, because the summary row then reads ``Mixed''.
+\item
+  \textbf{River --- Concurrence:} ``Color concurrence separately'' gives cells that several models agree on a ramp of their own, one per agreement count, so two models agreeing and three models agreeing can be told apart at a glance. Off by default, and while the counts share a ramp the legend collapses to a single ``2+ models'' entry rather than claiming a distinction the map is not drawing.
+\item
+  \textbf{River --- Cells or Heat map:} whichever rendering is on. Cells offers a fill-opacity slider and an outline-only mode; the heat map offers opacity and a spread multiplier. Spread will not go below 0.7×, which is the point at which the blur is narrower than the gap between cell centers and the surface breaks into separate dots.
+\item
+  \textbf{River --- Outline weight:} the border weight of each severity rung, in pixels. Cells view only; under the heat map there is no outline to weight.
+\item
+  \textbf{Flash:} the flash overlay\textquotesingle s ramp, fill opacity, outline-only mode, and the outline weight of each tier.
+\item
+  \textbf{Context:} the GEOGLOWS V3 stream network on or off, with a density slider, and the pointer label. Density is a cut on Strahler order --- the readout names the order it keeps --- because zoomed in over one basin the whole network is a thicket. It opens keeping order 4 and above.
+\end{itemize}
+
+\subsection{Filters}\label{filters}
+
+One menu for everything that decides which forecasts are on the map, with a reset of its own.
+
+\begin{itemize}
+\item
+  \textbf{River models:} which of the three models are drawn. Switching one off takes it out of the cells, the heat surface and the side panel at once.
+\item
+  \textbf{Severity:} which of the three rungs are drawn. The legend in each panel tile follows, so it never promises a color the map is not using.
+\item
+  \textbf{Agreement:} the floor a cell must clear to stay on the map --- ``Any'', ``2 models or more agree'', or ``All 3 models agree''. Agreement is counted across the models ticked above. The panel announces whichever level is in force, because an almost empty map otherwise reads as a quiet day rather than as a filter.
+\item
+  \textbf{Flash floods:} the overlay on or off, and which of its two tiers are drawn.
+\end{itemize}
+
+\subsection{When a filter is hiding something}\label{filter-notices}
+
+A filter that hides most of the map has to say so, or an emptied panel reads as a quiet day --- or worse, as a broken application.
+Small notices appear at the top of each section of the results panel (\S2.9) for exactly that reason.
+
+They are grey when they are reporting a choice you made, and amber only when they are reporting something about the data.
+Most of what appears here is the first kind: you set the filter, and the notice is a reminder rather than a warning.
+
+\begin{itemize}
+\item
+  \textbf{Agreement, severity and tier filters} each name what they are hiding --- ``Warning and Danger hidden'', ``Likely hidden'' --- and say nothing when nothing is hidden.
+\item
+  \textbf{Nothing to show} appears when the filters are each doing what they say and together leave no areas at all. It replaces the individual notices rather than joining them, and lists the filters responsible.
+\item
+  \textbf{No agreement today} is the amber one. It means no area anywhere has agreement at the level being asked for --- the models are reporting normally, they simply do not overlap. It speaks only about the day: if agreement exists and your own filters have hidden it, the severity or model notice says so instead.
+\item
+  \textbf{``\ldots not in this release''} marks a model the pipeline could not use that day. The tile would otherwise sit on standby forever with nothing saying why; see \S3.5 for one standing instance of this.
+\end{itemize}
+
+\subsection{Hovering and selecting}\label{hovering-and-selecting}
+
+Moving the pointer over a flagged area lifts it --- a heavier outline and a stronger fill --- and shows a label naming the models and the severity.
+That label can be switched off under Display Options → Context; the shape still lights up and still selects.
+
+Clicking selects: the shape is outlined in white, its fill lightens so what is underneath still reads, and the results panel fills with its details.
+Under the heat map the hexagons are invisible but still clickable, and the one you pick reappears so the panel is never reporting on a cell you cannot see.
+Clicking empty map clears the selection.
+
+\subsection{The results panel}\label{the-results-panel}
+
+The panel is the detail view for the selected area, in two sections.
+When concurrence is colored separately, a \textbf{Model Agreement} key sits above the model tiles, naming each agreement count and the color drawn for it.
+It is one block rather than a row inside every tile: it describes a set of models rather than any one of them.
+It lists only the counts something on the map is actually drawn in, and collapses to a single ``2+ models'' row while the counts share a ramp.
+
+With the agreement filter on, every area that survives it is painted from the concurrence ramp, so the models\textquotesingle{} own color keys are not shown --- a key for a color the map cannot draw sends a reader looking for an orange that is not there.
+The coloured bar down the left of each tile then takes the color of the selected area itself rather than that model\textquotesingle s ramp, so the one coloured thing left in the tile agrees with the hexagon you clicked.
+
+\begin{itemize}
+\item
+  \textbf{River Floods:} one tile per model. A tile with no forecast for the selected cell sits on standby rather than disappearing, so the set of models on offer is always visible. A full tile carries the severity badge, the color key, and the forecast\textquotesingle s own fields: river or gauge id, the ``Near'' district, return period, flow, and the issued, peak and end times it publishes.
+\item
+  \textbf{Impact:} population, buildings, farmland, roads and railways inside the selected area. Folded closed by default --- it is reference rather than the reading itself.
+\item
+  \textbf{Flash Floods:} a tile per flash model, filled when a polygon is clicked.
+\end{itemize}
+
+A cell that Flood Hub did not gauge directly but which sits on a gauged reach says so: its id reads ``Filled from \textless gauge\textgreater'' and the tile notes that there is no gauge in that cell.
+Every number in such a tile describes the gauge, not the hexagon.
+
+\subsection{Model links and the flash overlay}\label{model-links-and-the-flash-overlay}
+
+Each full tile\textquotesingle s title links out to that model\textquotesingle s own application --- GEOGLOWS opens the hydroviewer at the reach, Flood Hub opens at the gauge --- so a forecast can be checked at source.
+The flash overlay is global rather than per-selection: its polygons keep their own geometry, answer the pointer the same way the hexagons do, and are drawn beneath both renderings of the cells, since they are much the larger shape and would otherwise bury them.
+
+\subsection{The forecast timeline}\label{forecast-timeline}
+
+The bar at the foot of the map runs in two directions.
+Behind today are the releases the pipeline has already published; ahead of it are the forecast days of today\textquotesingle s release.
+It opens on the join between them, which is today, and a green tick marks that day so it can be found again after scrubbing.
+
+The four models do not mean the same thing by ``a forecast day'', and Figure~\ref{fig:forecast-timeline} is the whole of that difference on one axis.
+GEOGLOWS resolves individual days and reports one 3-hourly step on each of them.
+GloFAS resolves three lead bands rather than days, so its map changes three times across the bar instead of sixteen.
+Flood Hub publishes a window per gauge, usually one or two days wide, somewhere in the first week.
+Flash floods cover the next 24 hours.
+That window crosses midnight more often than not --- a warning issued at six in the evening runs to six tomorrow evening --- so they are drawn on today and tomorrow, and never further.
+
+\input{../diagrams/forecast-timeline}
+
+A day earns a place on the bar only if some forecast \emph{names} it.
+That is the distinction the figure draws as solid against dashed: a GEOGLOWS step names its day, a GloFAS band names the days in its range, a Flood Hub window names the days it covers --- while a GloFAS pixel with no band, or a gauge that published no window, is drawn on every day without naming any of them.
+Days past the last named one would redraw the day before them unchanged, so they get no tick at all; offering a step that changes nothing is worse than not offering it.
+
+This is why the bar\textquotesingle s length moves on its own.
+With the products described here it reaches day 15, set by GloFAS\textquotesingle s last band, and it would reach further the day a model published further without anything being edited to allow it.
+
+Two consequences are worth stating plainly, because both look like faults and neither is.
+Days inside one GloFAS band draw the same GloFAS rows, so stepping from day 11 to day 12 moves nothing in that model --- three bands cannot produce five different days.
+And a model is hidden on days past its own horizon rather than drawn empty, with a note in the panel saying which model and why, so that ``no warnings'' and ``cannot see this far'' are never left looking alike.
+
+\subsection{Browsing past days}\label{browsing-past-days}
+
+A pill at the foot of the map carries the date being drawn.
+Clicking it opens a timeline across every release the pipeline has published, with step buttons either side, a scrubber, and a play button that runs through the days in order.
+Switching day swaps the forecasts on the tiles that are already loaded, so stepping and playback do not rebuild the map.
+
+Each day has a tick, and a day the pipeline published without one of its models is drawn amber rather than hidden, with the missing models named on hover.
+Hiding those days would be its own kind of lie: played back unmarked, a day carrying one model looks like warnings halving and recovering, which reads as weather and is not.
+A model that arrived but carried far fewer forecasts than its own recent median is marked the same way and labelled ``thin'' --- the volume guard's way of saying a download may have been half a download.
+
+The date and the missing-model note live here rather than in the page header, which is why the header carries only the title.
+
+\section{The Data Pipeline}\label{the-data-pipeline}
+
+The pipeline is split in two.
+A static tier is built once and holds everything that does not change between forecast releases --- cell geometry, the impact table, the network topologies.
+A daily tier reads one release\textquotesingle s native model files and writes the small tables the map fetches.
+The front end reads CSV and PMTiles only; it never computes geometry.
+
+\subsection{The daily run}\label{the-daily-run}
+
+Four steps, run in order from the project root.
+Each finds the current release itself and takes no arguments.
+
+\begin{itemize}
+\item
+  \textbf{step1\_fetch.py:} downloads the native files from each model, unpacks them, and writes a release.json with the metadata the map reads. It also writes a crosswalk.csv for GEOGLOWS and a gauge\_fill.csv for Flood Hub.
+\item
+  \textbf{step2\_intersect.py:} reads each model\textquotesingle s native file and puts every flagged forecast onto the resolution-6 grid. Points bin straight into the cell containing them; GEOGLOWS reaches join through the crosswalk to every cell they cross; Flood Hub gauges are additionally spread onto the reach they stand on. Writes forecasts.csv, cell\_forecasts.csv, and flash\_areas.geojson.
+\item
+  \textbf{step3\_compare.py:} decides agreement at resolution 6, then rolls the grid up through resolutions 5, 4 and 3. Writes cells.csv.
+\item
+  \textbf{step4\_summary.py:} joins the static impact table onto the cells and the administrative cascade onto the forecasts, adding the exposure columns and the ``Near'' district.
+\item
+  \textbf{step5\_rules.py:} writes the style tables the map reads --- which resolution is drawn at which zoom, the palettes, and the model list.
+\end{itemize}
+
+\subsection{The static build}\label{the-static-build}
+
+Rebuilt only when its inputs change, which in practice is rarely.
+A change to a forecasting rule never requires it.
+Nothing here runs on a schedule: the daily run reads what these leave behind and never calls any of them.
+
+\textbf{The geometry the map draws.}
+These are the universe of cells and the hexagons for them, and they run in that order.
+
+\begin{itemize}
+\item
+  \textbf{build\_cell\_universe.py:} the canonical registry of which resolution-6 cells exist, which is the only question it answers. It is a union of every source that could flag a cell, and says nothing about which cells are flagged today or which carry exposure numbers --- those are other files\textquotesingle{} jobs. Conflating them has a silent failure mode: the tile build once took the impact table as its universe, and 36 cells flagged by GloFAS had no hexagon at all, so they could not be drawn, hovered or clicked.
+\item
+  \textbf{build\_cell\_tiles.py:} the H3 geometry archive, as PMTiles, one layer per resolution. It holds the whole universe rather than the flagged cells, so a change to which cells are flagged needs no rebuild.
+\item
+  \textbf{pmtiles\_merge.py:} joins the four per-resolution archives into one. Imported by the tile build rather than run on its own. It exists so the merge needs nothing installed --- \texttt{tile-join} would also do it, but only on a recent enough tippecanoe, and a missing one used to leave the build silently unmerged.
+\end{itemize}
+
+\textbf{What the daily run looks things up in.}
+Each of these answers a question the daily files do not.
+
+\begin{itemize}
+\item
+  \textbf{build\_stream\_attrs.py:} river-network topology, read from the GEOGLOWS v2 model table, so step 2 can tell which reach speaks for a hexagon holding several (\S\ref{how-each-model-reaches-the-grid}). v2 because the forecasts are v2: it was once swept out of the v3 stream tiles, which carry the same three facts under different names on a different network with different ids, and the mismatch looked like nothing at all.
+\item
+  \textbf{build\_hydrorivers.py:} the HydroRIVERS v10 topology and its H3 crosswalk, used only by the Flood Hub gauge fill. HydroRIVERS rather than the GEOGLOWS network because Flood Hub is built on HydroSHEDS and its gauge ids are HydroBASINS level-12 codes, which is what makes most of the join an exact string match rather than a snap.
+\item
+  \textbf{build\_reach\_points.py:} where each GEOGLOWS v2 reach is. A reach\textquotesingle s coordinate never changes, but it used to arrive in the daily file; the map-tables in the bucket carry \texttt{comid}, \texttt{mean}, \texttt{thickness} and \texttt{ret\_per} and nothing else. Every forecast is placed by coordinate alone and GEOGLOWS publishes no country field to fall back on, so without this table no GEOGLOWS forecast would carry a district.
+\end{itemize}
+
+\textbf{Not built here.}
+\texttt{backend/static/tables/cell\_impact\_r6.parquet} --- the per-cell exposure totals step 4 joins onto cells --- is delivered as a file rather than produced by a script in this repository.
+\texttt{backend/static/ref/cell\_impact\_r6\_metadata.csv} is where each column\textquotesingle s unit and source is written down, and it is the only place they are.
+Two of them are worth knowing before reading a number off the panel: farmland is in km\textsuperscript{2} rather than m\textsuperscript{2}, and roads and railways arrive as one column and cannot be shown apart.
+
+\textbf{Run by hand, to answer a question.}
+None of these writes anything the application reads.
+
+\begin{itemize}
+\item
+  \textbf{build\_suppression.py:} a record of what the GEOGLOWS blackout box is swallowing, so that ``what are we actually hiding'' has an answer that does not depend on anyone still holding the October 2026 releases. The rule is the box in the configuration, not this list --- a forecast is withheld for where it is, not for being in a file. Run it before deciding to widen, narrow or remove the box (\S\ref{withheld-geoglows}).
+\item
+  \textbf{probe\_lead\_times.py:} asks whether forecast day N flags about as much as day 0. Every size estimate for the per-day timeline rests on that assumption, and the daily run cannot check it: it downloads a single timestep, and one step cannot be compared with itself.
+\item
+  \textbf{mvt.py:} a small reader that pulls the feature properties out of one layer of a vector tile, with no geometry. Imported rather than run, for when the question is what actually landed in a tile.
+\end{itemize}
+
+\subsection{How each model reaches the grid}\label{how-each-model-reaches-the-grid}
+
+The three river models do not publish the same kind of thing, so the area a warning covers is a property of the model\textquotesingle s geometry rather than of the flood.
+This is the set of assumptions most easily forgotten, and the one most likely to be misread off the map: a single GloFAS hexagon and a twelve-cell GEOGLOWS reach can describe flooding of the same severity.
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.1816}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.2564}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.5620}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+Model
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+What it publishes
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+What is flagged on the map
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+GEOGLOWS & A forecast on a river reach (a line) & Every cell the reach crosses, through the crosswalk. A warning therefore covers the whole reach it was issued on, however long that is. \\
+GloFAS & A value per 0.05° river pixel & Only the single cell containing the pixel. No spreading of any kind. \\
+Flood Hub --- gauges & A forecast at one gauge point & The gauge\textquotesingle s own cell, plus every cell crossed by the river reach that gauge stands on. The reach is filled from the gauge. \\
+Flood Hub --- flash & A polygon & Not gridded at all. The polygon keeps its own geometry end to end and is joined to the tables by forecast id. \\
+\end{longtable}
+
+\textbf{The Flood Hub fill} is the assumption worth stating plainly, because it invents map coverage that the model never published. Flood Hub reports gauges, not reaches, so a warning would otherwise land as one isolated hexagon with its own river blank. Instead the gauge is matched to a HydroRIVERS reach --- the stretch of river between two confluences --- and every cell that reach crosses is flagged with that gauge\textquotesingle s severity, times and values.
+
+\begin{itemize}
+\item
+  \textbf{Matching:} a Flood Hub gauge id is a HydroBASINS level-12 code, which HydroRIVERS carries as a column, so most gauges join by exact string match. The rest --- agency-coded gauges such as CWC, ANA, BWDB and MOI --- have no key to join on and are snapped to the nearest reach within two H3 rings, about 12 km. In the release this was written against, 67 of 99 joined by id and 32 snapped.
+\item
+  \textbf{Extent:} the gauge\textquotesingle s own reach and nothing beyond it. The fill does not walk downstream. An earlier rule did --- it followed the river to the next warned gauge and filled the span between them --- and was removed because the stretch in the middle was never observed by anything.
+\item
+  \textbf{Attribution:} a filled cell is not a gauge and does not claim to be one. It carries the gauge\textquotesingle s id prefixed with ``from'', the panel labels the row ``Filled from'', and the tile says there is no gauge in that cell. Cells that already hold a real gauge are left to that gauge.
+\item
+  \textbf{Scale:} small. In the same release, 99 gauges claimed 99 reaches and added 83 cells beyond the 99 the gauges already occupied, because a reach between two confluences crosses about two resolution-6 hexagons.
+\end{itemize}
+
+\textbf{Two cells, one hexagon.} Both of the other models can put several forecasts in one cell, and each resolves it differently. GloFAS routinely lands two or three pixels in one hexagon, and the cell keeps the worst severity among them as a single forecast, rather than listing the same warning two and three times over. GEOGLOWS instead applies the river network\textquotesingle s own rules: reaches that meet, at a junction inside the cell or anywhere downstream, collapse to the one with the greater drainage area, since that is the trunk; two reaches of the same channel collapse to the upstream one; and reaches that never meet, having different outlets, are left alone, because no single statement about the hexagon could be true of both.
+
+\textbf{Once per day, not once per cell.} The network rule above asks which of two rivers speaks for a hexagon, and that question is only meaningful between forecasts for the same moment.
+GEOGLOWS publishes a row per reach per forecast day, so a reach flooding all week appears in its cell once for every day it floods; resolved on the cell alone it competes against itself, and all but one of those days is discarded.
+The rule therefore runs within a cell \emph{and} a forecast day.
+Until 13 November 2026 it did not, and a reach that flooded on every day of the horizon reached the map on the furthest-out day alone --- which cost roughly nine tenths of GEOGLOWS\textquotesingle s day-0 coverage and made the last tab of the timeline the busiest rather than the quietest.
+Figure~\ref{fig:coverage-trend} shows the size of that correction.
+
+Where a cell ends up holding more than one model, nothing is merged.
+Each model keeps its own forecast and its own row in the panel; what the map shows for that cell is the worst severity among them, and the cell counts as corroborated for the purposes of \S\ref{how-agreement-is-decided}.
+
+\subsection{How severity is decided}\label{how-severity-is-decided}
+
+Every model is mapped to the same three rungs, but each crosses its threshold in its own way.
+
+\begin{itemize}
+\item
+  \textbf{GEOGLOWS:} return period directly: 20 years or more is Extreme, 5 or more Danger, 2 or more Warning, below 2 not flagged. A reach whose routed flow is under a floor is not shown
+\item
+  \textbf{GloFAS:} three grids per cycle, one per return period, whose pixel value is how many of the 51 ensemble members exceeded that threshold. A pixel is flagged at the highest level reaching 30\% of the ensemble --- 16 members --- which is GloFAS\textquotesingle s own alert rule. The ensemble count itself is not carried through, so a marginal alert and a near-certain one are drawn alike.
+\item
+  \textbf{Flood Hub:} its published severity tiers, mapped straight across.
+\item
+  \textbf{Flash floods:} two likelihood tiers rather than a hazard magnitude, so they sit on the outer rungs: ``likely'' reads as Warning, ``highly likely'' as Extreme. That is what lets a flash cell agree with a river model instead of living in a parallel scale.
+\end{itemize}
+
+Return periods are each model\textquotesingle s own: they come from that model\textquotesingle s simulated climatology, not from gauge records, so ``20-year'' means 20-year in that model\textquotesingle s history of itself.
+
+\subsection{How agreement is decided}\label{how-agreement-is-decided}
+
+Agreement is settled at resolution 6. A coarse cell lists every model beneath it, which would claim agreement between forecasts a hundred kilometres apart; the delivered tables therefore carry a separate column holding only the model sets that genuinely share one base cell.
+Agreement is counted across the models currently shown, and every model of an agreeing set has to be one of them.
+Switch GloFAS off and a cell GEOGLOWS and GloFAS agreed on stops being drawn as agreement --- it would otherwise sit on the map in the concurrence color while the panel listed a single model, which reads as a fault however carefully it is explained.
+The consequence is worth knowing: with only one model shown, no cell can clear the agreement filter at all, because agreement between two models is not something one model can demonstrate.
+
+\subsection{A known gap: inflated GEOGLOWS return periods}\label{withheld-geoglows}
+
+\notebox{\textbf{GEOGLOWS reports flooding across Finland and Russian Karelia almost every day, and most of it is an artifact of the model\textquotesingle s return periods rather than a flood.} Treat GEOGLOWS warnings in that region as unreliable until the climatology is rebuilt. The other three models report over the region normally.}
+
+That return period is where the problem starts.
+Because it is drawn from the model\textquotesingle s own simulated history, it depends on the retrospective record and the forecast climatology meeting cleanly --- and in some regions they do not.
+This inflates the forecast return period, so a reach that is actually not experiencing extreme flows can be flagged as Extreme for an indefinite number of days.
+
+Finland and Russian Karelia are the clearest instance found so far.
+Across the ten releases held when this was written --- 23 September to 29 October 2026, thirty-six days apart end to end --- 1,379 reaches in that region were flagged on \emph{every single one}, and three quarters of them reported the same severity every day.
+Floods end; these did not.
+
+For a time these forecasts were suppressed: everything between 17°E and 45°E and between 57°N and 71°N was removed from the release before anything else saw it --- not drawn, not counted toward agreement, not listed in the panel.
+That rectangle was swallowing roughly \emph{half} of GEOGLOWS\textquotesingle s global output, which is less a measure of the blackout than of the defect behind it: one region the size of Finland was producing half of every GEOGLOWS flood warning on earth.
+
+\textbf{The suppression has since been lifted, deliberately.}
+A defect that is hidden is a defect nobody fixes, and the scale of this one is far easier to show than to describe --- a map of the region lit amber every day, in every release, is the argument.
+Leaving it visible also keeps the manual honest: the application no longer removes real forecasts along with the inflated ones, and no blunt rectangle stands in for a judgement about any particular river.
+
+The cost is that the region is wrong on the map rather than absent from it, and that GEOGLOWS\textquotesingle s share of the global totals in Table~\ref{tab:model-coverage} rises substantially once those forecasts are counted.
+Both are the point.
+The suppression remains implemented, as a single extent in the pipeline configuration that is currently switched off; restoring it is a one-line change, and whenever it is on, every run records how many forecasts it withheld and the run log says so on every single run, so the state cannot quietly become permanent.
+
+Table~\ref{tab:blob-extent} is what that amounts to now the region is drawn rather than hidden.
+On the day the map opens, between a third and a half of every GEOGLOWS cell on earth sits inside that one rectangle, and almost all of it on the warning rung.
+Cells rather than forecasts, because a reach crosses several hexagons and it is the colouring that makes the region impossible to miss.
+The figures are a low--high range across the releases held, so a shrinking artifact can be told from a steady one; regenerate it with \texttt{reporting/stats/blob\_extent.py}.
+
+\input{../out/tables/blob-extent}
+
+The same defect is visible globally, and much more quietly.
+Table~\ref{tab:return-period-flow} pools every forecast day of the delivered releases and reads discharge against return period.
+If the climatology behind a return period is sound, a rarer event carries more water.
+Read down the GEOGLOWS median and it falls instead: the 100-year rung carries a fraction of the water behind the 2-year one, and it is anomalously populated besides, holding several times the forecasts of the 25- and 50-year rungs together.
+These are the same inflated return periods as the artifact above, thinly spread rather than concentrated in one rectangle, and because they land on the Extreme rung they are the loudest thing on the map.
+Flood Hub, whose thresholds are published rather than simulated, reads the right way round across every rung it uses, which is what makes it the control rather than a second opinion.
+GloFAS is in the table to be counted rather than weighed: it publishes ensemble exceedance counts against its thresholds and no discharge at all, so every one of its forecasts carries an em dash where a flow would be.
+That absence is worth seeing on the page --- a substantial share of the alert volume reports no magnitude, which is why severity cannot be compared across the models on anything but the rung.
+
+\input{../out/tables/return-period-flow}
+
+\subsection{Outputs}\label{outputs}
+
+One folder per release under backend/output/, plus the two archives in backend/static/tiles/.
+During development Vite serves the project root, so the app resolves these paths directly; a deployment needs them served from somewhere real.
+
+\begin{longtable}[]{@{}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.2671}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.2457}}
+  >{\raggedright\arraybackslash}p{(\columnwidth - 4\tabcolsep) * \real{0.4872}}@{}}
+\toprule\noalign{}
+\begin{minipage}[b]{\linewidth}\raggedright
+File
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Written by
+\end{minipage} & \begin{minipage}[b]{\linewidth}\raggedright
+Holds
+\end{minipage} \\
+\midrule\noalign{}
+\endhead
+\bottomrule\noalign{}
+\endlastfoot
+forecasts.csv & step 2, enriched in step 4 & One row per flagged forecast, with its model, severity, flow, times and district. \\
+cell\_forecasts.csv & step 2, rolled up in step 3 & The cell-to-forecast join, at every resolution. \\
+cells.csv & step 3, enriched in step 4 & One row per flagged cell: severity, which models, which agree, and the exposure totals. \\
+flash\_areas.geojson & step 2 & Flash-flood polygons, keyed by the same forecast id as the tables. \\
+layers.csv, palettes.csv, models.csv & step 5 & The style tables: zoom bands, color ramps, and the model list. \\
+cells.pmtiles & build\_cell\_tiles.py & H3 geometry, one layer per resolution. \\
+streams.pmtiles & build\_stream\_attrs.py inputs & The GEOGLOWS V3 stream network. \\
+\end{longtable}
