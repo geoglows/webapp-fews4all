@@ -355,7 +355,7 @@ Each finds the current release itself and takes no arguments.
 
 \begin{itemize}
 \item
-  \textbf{step1\_fetch.py:} downloads the native files from each model, unpacks them, and writes a release.json with the metadata the map reads. It also writes a crosswalk.csv for GEOGLOWS and a gauge\_fill.csv for Flood Hub.
+  \textbf{step1\_fetch.py:} downloads each model\textquotesingle s native files into the day\textquotesingle s raw\_downloads folder and writes a fetch.json recording what landed, from which cycle, and what did not.
 \item
   \textbf{step2\_intersect.py:} reads each model\textquotesingle s native file and puts every flagged forecast onto the resolution-6 grid. Points bin straight into the cell containing them; GEOGLOWS reaches join through the crosswalk to every cell they cross; Flood Hub gauges are additionally spread onto the reach they stand on. Writes forecasts.csv, cell\_forecasts.csv, and flash\_areas.geojson.
 \item
@@ -363,8 +363,37 @@ Each finds the current release itself and takes no arguments.
 \item
   \textbf{step4\_summary.py:} joins the static impact table onto the cells and the administrative cascade onto the forecasts, adding the exposure columns and the ``Near'' district.
 \item
-  \textbf{step5\_rules.py:} writes the style tables the map reads --- which resolution is drawn at which zoom, the palettes, and the model list.
+  \textbf{step5\_publish.py:} writes the delivered release into processed/ --- release.json, forecasts.json, cell\_index.json, one file per forecast day, and the summary CSV --- then moves the release pointer and rebuilds the release index.
+\item
+  \textbf{Step 6}, inside fews4all.sh rather than a python file, uploads the release to the S3 bucket the map reads from. The release folder goes up before the two pointers, so a viewer who loads mid-upload sees yesterday\textquotesingle s release rather than half of today\textquotesingle s.
 \end{itemize}
+
+Steps 2 to 5 are run together by run\_daily.py, which assembles the release out of sight and publishes it only once every step has succeeded.
+
+\subsection{What a release date means}\label{release-date}
+
+A release is dated by the machine that built it --- the UTC date of the run --- and day 0 of its timeline is that date. Nothing else decides it.
+
+That sounds obvious and was not always true. The release used to take its name from the GEOGLOWS cycle, which quietly made one of four feeds the clock. In December 2026 ECMWF ran late, GEOGLOWS stalled on its 8 December cycle for three mornings, and the calendar stalled with it: the runs of the 9th and the 10th fetched that morning\textquotesingle s GloFAS and Flood Hub and wrote them into a release dated the 8th. The 9th and the 10th never existed, and the release dated the 8th carried forecasts issued two days after it. Nothing warned, because from inside the run nothing had been skipped.
+
+\textbf{The four models rarely share a cycle.} GEOGLOWS publishes a cycle for day N and it is normally collected on day N+1; GloFAS, Flood Hub and the flash feed answer with the day in progress. So on an ordinary morning the release carries a GEOGLOWS cycle one day older than the other three, and that is not a fault --- it is what the feeds do.
+
+\textbf{Three of the four count their days from their own cycle, not from the release.} GloFAS publishes lead bands, GEOGLOWS a step number, the flash feed a fixed next-24-hours. A lead index only becomes a calendar date once you know the cycle it counts from. Flood Hub is the exception: it publishes real start and end times, which are absolute already.
+
+So every model\textquotesingle s days are shifted onto the release\textquotesingle s calendar by the difference between its own cycle and the release date. Without that step the models shear apart in both directions at once --- a GloFAS band read two days early while a Flood Hub window lands two days late, in the same release, on the same hexagon. Since agreement is counted by asking which models name the same day, that shear both invents and destroys agreement.
+
+Two consequences follow, and both are deliberate.
+
+\begin{itemize}
+\item
+  \textbf{A model too far behind is left out.} More than a day and a half older than the release and it is dropped, named in the release\textquotesingle s \texttt{missing} list and shown as absent in the panel rather than drawn on days it does not describe. A release with three honest models is better than one with four where one is wrong.
+\item
+  \textbf{A forecast whose window closed before day 0 is dropped, not pinned to day 0.} It used to be pinned, on the reasoning that showing an expired window was kinder than deleting it. Once the machine sets the date that reasoning inverts: the commonest case is no longer an expired forecast but a model one cycle behind, and pinning would put yesterday\textquotesingle s forecast on today\textquotesingle s map. A forecast on the wrong date is worse than one absent.
+\end{itemize}
+
+Each run says what it did. A shift prints as \texttt{geoglows issued 2026-12-08, release is 2026-12-11 --- days shifted by -3}, and the count of rows dropped before day 0 is printed beside it. A release where every cycle agreed prints neither.
+
+\textbf{When a feed is late rather than absent.} The morning run is not the only attempt. A second run six hours later asks whether a newer GEOGLOWS cycle has appeared and rebuilds the day if one has, costing a single listing request on the days nothing changed. That covers lateness measured in hours. Lateness measured in days is covered separately: cycle\_gaps.py compares the cycles the bucket offers against the cycles the archive has actually used, because a feed that falls behind and then catches up in a burst publishes cycles that the daily run --- which only ever asks for the newest --- will never look at again. recover.py rebuilds such a day from whatever survives, which for GEOGLOWS and GloFAS is usually everything and for Flood Hub is usually nothing, since its files are named for the release rather than the cycle and are overwritten in place.
 
 \subsection{The static build}\label{the-static-build}
 
@@ -444,7 +473,7 @@ Flood Hub --- flash & A polygon & Not gridded at all. The polygon keeps its own 
 
 \begin{itemize}
 \item
-  \textbf{Matching:} a Flood Hub gauge id is a HydroBASINS level-12 code, which HydroRIVERS carries as a column, so most gauges join by exact string match. The rest --- agency-coded gauges such as CWC, ANA, BWDB and MOI --- have no key to join on and are snapped to the nearest reach within two H3 rings, about 12 km. In the release this was written against, 67 of 99 joined by id and 32 snapped.
+  \textbf{Matching:} a Flood Hub gauge id is a HydroBASINS level-12 code, which HydroRIVERS carries as a column, so most gauges join by exact string match. The rest --- agency-coded gauges such as CWC, ANA, BWDB and MOI --- have no key to join on and are snapped to the nearest reach within two H3 rings, about 12 km. Flood Hub renamed its gauges on 30 November 2026, prefixing the same level-12 codes with \texttt{subhybas\_} where they had been \texttt{hybas\_}; the matcher accepts either, so the renaming cost nothing and the expanded gauge set joined straight away. It improved the join sharply: in the release of 9 December 2026, 96 of 97 gauges joined by id and 1 snapped, where before the renaming roughly a third had to be snapped.
 \item
   \textbf{Extent:} the gauge\textquotesingle s own reach and nothing beyond it. The fill does not walk downstream. An earlier rule did --- it followed the river to the next warned gauge and filled the span between them --- and was removed because the stretch in the middle was never observed by anything.
 \item

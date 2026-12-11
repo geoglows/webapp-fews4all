@@ -33,7 +33,10 @@
 # The cache is ordinary disposable output: it sits under out/, which is
 # gitignored, and deleting it costs a re-download, nothing more. Pass
 # --no-sync to work offline from whatever is already cached, --cdn to ignore a
-# local fews4all_data and read the published copy instead.
+# local fews4all_data and read the published copy instead, and --refresh to
+# re-fetch a window rather than only its missing files -- needed after a
+# release has been rebuilt, since the cache cannot tell a corrected file from
+# the one it already has.
 #
 # A machine that HAS fews4all_data -- the computation mac -- uses it and never
 # touches the network. A machine that does not -- this laptop -- syncs. Neither
@@ -53,11 +56,17 @@ if [ $# -gt 0 ] && [[ "$1" != -* ]]; then target="$1"; shift; fi
 # out before they see it, or argparse refuses the whole invocation.
 do_sync=1
 use_cdn=0
+refresh=""
 keep=()
 for a in "$@"; do
   case "$a" in
     --no-sync) do_sync=0 ;;
     --cdn)     use_cdn=1 ;;
+    # The sync only fetches what is MISSING, which is right almost always and
+    # wrong after a release is rebuilt: the files are already in the cache, so
+    # the corrected ones never arrive and a table is quietly built from the
+    # version that was withdrawn. --refresh re-fetches the whole window.
+    --refresh) refresh="--force" ;;
     *)         keep+=("$a") ;;
   esac
 done
@@ -166,7 +175,7 @@ sync() {
   activate
   echo "== sync from the bucket"
   mkdir -p "$DATA"
-  "$PY" "$HERE/sync_releases.py" ${window[@]+"${window[@]}"}
+  "$PY" "$HERE/sync_releases.py" ${window[@]+"${window[@]}"} $refresh
 }
 
 # Each script prints its table and writes its own .csv and .tex into out/.
