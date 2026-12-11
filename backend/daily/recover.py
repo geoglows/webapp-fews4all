@@ -147,6 +147,19 @@ def main(argv=None):
     build = "--build" in a
     root = C.INPUT_DIR
 
+    # Step 5 writes current_release.txt for whatever release it just built.
+    # That is right every morning and wrong here: rebuilding an old day walks
+    # the live pointer BACKWARDS, and a --publish-only afterwards faithfully
+    # publishes it, so the map starts showing a day from last week. It is the
+    # same hazard --publish-only <date> guards against, except the guard is in
+    # the publish and this goes round it. Remember where the pointer was.
+    ptr = C.release_pointer()
+    try:
+        with open(ptr, encoding="utf-8") as fh:
+            was = fh.read().strip()
+    except OSError:
+        was = None
+
     for date in dates:
         if os.path.isdir(C.processed_dir(date)):
             print(f"{date}: a release already exists — refusing to overwrite it")
@@ -190,6 +203,19 @@ def main(argv=None):
 
     if not build:
         print("\nPlan only. Add --build to assemble and run these.")
+        return 0
+
+    # Put it back if a recovered day claimed it. Compared as text, which for
+    # YYYY-MM-DD is the same as comparing dates.
+    try:
+        with open(ptr, encoding="utf-8") as fh:
+            now = fh.read().strip()
+    except OSError:
+        now = None
+    if was and now and now < was:
+        with open(ptr, "w", encoding="utf-8") as fh:
+            fh.write(was + "\n")
+        print(f"\n  pointer restored to {was} — a recovered day must not\n  become the current release just because it was built last.")
     return 0
 
 
