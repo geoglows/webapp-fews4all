@@ -66,11 +66,19 @@ GZDIR=""
 # for a morning, and re-publishing after a run that built fine but exited 3.
 PUBLISH_ONLY=0
 PUBLISH_DATE=""
+# --retry is the afternoon second attempt. GEOGLOWS lands about five hours after
+# its nominal 00Z, but when ECMWF runs late it can miss the morning entirely --
+# in December 2026 three days in a row went by with the morning run finding the
+# same stale cycle. A retry costs one listing request on the days nothing has
+# changed, and recovers a whole day on the days something has.
+RETRY=""
 case "${1:-}" in
   "")             ;;
   --dry-run)      DRY_RUN="--dry-run" ;;
+  --retry)        RETRY="--if-newer" ;;
   --publish-only) PUBLISH_ONLY=1; PUBLISH_DATE="${2:-}" ;;
-  *) echo "usage: $(basename "$0") [--dry-run | --publish-only [YYYY-MM-DD]]" >&2
+  *) echo "usage: $(basename "$0") [--dry-run | --retry |" \
+          "--publish-only [YYYY-MM-DD]]" >&2
      exit 2 ;;
 esac
 
@@ -158,8 +166,18 @@ if [ "$PUBLISH_ONLY" = "1" ]; then
 else
   echo
   echo "--- step 1: retrieve ------------------------------------------"
-  python "$FEWS_ROOT/backend/daily/step1_fetch.py" $DRY_RUN \
-    || fail "step 1 (retrieve)"
+  # Exit 4 is step 1 saying "you asked for a newer GEOGLOWS cycle and there is
+  # not one". Nothing is wrong, so this leaves quietly rather than calling
+  # fail(): the morning's release stands, and rebuilding it from the identical
+  # inputs would only churn 1.9 GB and republish the same bytes.
+  rc=0
+  python "$FEWS_ROOT/backend/daily/step1_fetch.py" $DRY_RUN $RETRY || rc=$?
+  if [ "$rc" = "4" ]; then
+    echo
+    echo "Nothing new since this morning — stopping. $(date -u '+%Y-%m-%d %H:%M:%S')Z"
+    exit 0
+  fi
+  [ "$rc" = "0" ] || fail "step 1 (retrieve)"
 
   if [ -n "$DRY_RUN" ]; then
     echo

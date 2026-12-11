@@ -92,7 +92,7 @@ def _date_of(stamp):
         return None
 
 
-def assign_days(records, release, horizon=None):
+def assign_days(records, release, horizon=None, issued=None):
     """Stamp day_from/day_to on every record. One place, one rule per model.
 
     Day 0 is the release date. The rules are set out beside HORIZON_DAYS in
@@ -101,11 +101,33 @@ def assign_days(records, release, horizon=None):
     "forecast" end up on one comparable axis. Split across four readers, they
     would drift apart silently and the timeline would start lying.
 
-    A span that reaches past the horizon is clamped to it rather than dropped: the
-    forecast is real, the map simply does not go that far. A span that ended
-    BEFORE the release is pinned to day 0 for the same reason — Flood Hub
-    occasionally publishes a window that has already closed, and silently deleting
-    those would be a worse answer than showing them today.
+    `issued` is {model: "YYYY-MM-DD"}, each model's own cycle date, and it is
+    what keeps that axis honest when the cycles disagree. Three of the four
+    models stamp a LEAD INDEX rather than a date -- GloFAS its band, GEOGLOWS
+    its step number, flash a fixed 0-1 -- and a lead index counts from the
+    model's own cycle, not from the release. Their day 0 is this release's day 0
+    only while the two dates agree. When they do not, each is shifted by the
+    difference, which is the whole of putting four models on one calendar.
+
+    Without that shift the models shear apart in both directions at once: in the
+    2026-12-08 release, GloFAS's 12-10 band 0 was stamped day 0 and read two
+    days early, while Flood Hub's real 12-11 window landed on day 3. Same
+    release, same map, two days of disagreement that was pure bookkeeping.
+
+    Flood Hub is deliberately exempt. It publishes real start and end times,
+    which are absolute already, so the subtraction below against `rel` does the
+    same job; offsetting it too would count the gap twice.
+
+    A span that reaches past the horizon is clamped to it rather than dropped:
+    the forecast is real and the map simply does not go that far, so day 15 is a
+    display limit rather than a wrong date.
+
+    A span that ends BEFORE day 0 is DROPPED. It used to be pinned to day 0, back
+    when the release date was a model's own cycle and "before the release" meant a
+    window that had genuinely closed. Now that the machine sets the date, GEOGLOWS
+    is routinely a day behind it, and pinning would put yesterday's forecast on
+    today's map — a thing on the wrong date, which is worse than a thing absent.
+    Those rows get day_from = None and step 2 drops them.
 
     Returns a per-model count of what got a real span versus what fell back to
     spanning the horizon, which step 2 prints: a model quietly falling back for
@@ -116,22 +138,38 @@ def assign_days(records, release, horizon=None):
     rel = _date_of(release)
     tally = {}
 
+    shift = {}
+    if rel:
+        for model, stamp in (issued or {}).items():
+            d = _date_of(stamp)
+            if d:
+                shift[model] = (d - rel).days
+
     def clamp(d):
         return max(0, min(last, d))
 
+    def frame(lo, hi):
+        """(day_from, day_to), or (None, None) for a span that ends before day 0."""
+        if hi < 0:
+            return None, None
+        return clamp(lo), clamp(hi)
+
     for r in records:
         model = r.get("model")
-        t = tally.setdefault(model, {"dated": 0, "spanned": 0})
+        t = tally.setdefault(model, {"dated": 0, "spanned": 0, "before": 0})
 
         # A reader that already knows its own days keeps them. GloFAS sets these
         # from its lead bands; nothing here can improve on a span the source
         # published, and overwriting one would be the whole point thrown away.
+        off = shift.get(model, 0)
+
         if r.get("day_from") != "" and r.get("day_from") is not None \
                 and r.get("day_to") != "" and r.get("day_to") is not None:
             try:
-                lo, hi = clamp(int(r["day_from"])), clamp(int(r["day_to"]))
-                r["day_from"], r["day_to"] = min(lo, hi), max(lo, hi)
-                t["dated"] += 1
+                a, b = int(r["day_from"]) + off, int(r["day_to"]) + off
+                lo, hi = frame(min(a, b), max(a, b))
+                r["day_from"], r["day_to"] = lo, hi
+                t["before" if lo is None else "dated"] += 1
                 continue
             except (TypeError, ValueError):
                 pass
@@ -141,11 +179,12 @@ def assign_days(records, release, horizon=None):
             # the authority, not the timestamp, because it is what the step grid
             # said rather than what a string round-tripped to.
             try:
-                day = clamp(int(float(r.get("lead_time_days") or 0)))
+                raw = int(float(r.get("lead_time_days") or 0)) + off
             except (TypeError, ValueError):
-                day = 0
+                raw = off
+            day, _ = frame(raw, raw)
             r["day_from"] = r["day_to"] = day
-            t["dated"] += 1
+            t["before" if day is None else "dated"] += 1
             continue
 
         if model == "flash":
@@ -155,16 +194,18 @@ def assign_days(records, release, horizon=None):
             # three quarters of its own window. Days 0 and 1, and no further --
             # it is the shortest-lived thing on the map and must not look like it
             # has an opinion about the rest of the week.
-            r["day_from"], r["day_to"] = 0, min(1, last)
-            t["dated"] += 1
+            lo, hi = frame(off, min(1, last) + off)
+            r["day_from"], r["day_to"] = lo, hi
+            t["before" if lo is None else "dated"] += 1
             continue
 
         if model == "flood_hub" and rel:
             a, b = _date_of(r.get("start_time")), _date_of(r.get("end_time"))
             if a and b:
-                lo, hi = clamp((a - rel).days), clamp((b - rel).days)
-                r["day_from"], r["day_to"] = min(lo, hi), max(lo, hi)
-                t["dated"] += 1
+                x, y = (a - rel).days, (b - rel).days
+                lo, hi = frame(min(x, y), max(x, y))
+                r["day_from"], r["day_to"] = lo, hi
+                t["before" if lo is None else "dated"] += 1
                 continue
 
         # Anything that could not be dated spans the horizon: GloFAS when its

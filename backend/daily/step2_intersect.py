@@ -223,13 +223,16 @@ def apply_guards(by_model, status, release=None, output_dir=None):
 
     Returns (release, dropped_models).
     """
-    # Which date names the release. Not simply the freshest: the dates are not
-    # equally trustworthy. A model that publishes an issue time is stating what
-    # the forecast is FOR; a file mtime is only stating when a download finished,
-    # and a download that ran after midnight would otherwise name the whole
-    # release a day ahead of every model in it — and then strand those models as
-    # "stale" against a date none of them claimed. So the models that date
-    # themselves decide, and mtime is consulted only when none of them do.
+    # A FALLBACK name, not the usual one. Step 1 names the release from the
+    # machine's own date and step 2 reads it off the input folder, so `release`
+    # arrives set on every ordinary run and none of this decides anything.
+    #
+    # It still matters when there is no date to read — a folder called "input",
+    # or a hand-built one. Then the models that date THEMSELVES decide, and a
+    # file mtime is consulted only when none of them do: an issue time states
+    # what a forecast is for, while an mtime states only when a download
+    # finished, and a download that ran after midnight would otherwise name the
+    # release a day ahead of every model in it.
     dated = {m: r["issued"] for m, r in status.items()
              if r.get("issued") and r["status"] == C.MODEL_OK}
     stated = {m: d for m, d in dated.items()
@@ -487,7 +490,27 @@ def main(input_dir=None, output_dir=None, release=None, staging=False):
 
     # The day span every row speaks for, decided in one place for all four models
     # once the release date is known. See models.assign_days and HORIZON_DAYS.
-    spans = M.assign_days(records, release)
+    #
+    # Each model's own cycle date goes in with the records. Three of the four
+    # count their days from that cycle rather than from the release, so when the
+    # cycles disagree -- a late GEOGLOWS, a GloFAS that ran on while it waited --
+    # the difference is what puts them back on one calendar.
+    issued = {m: r["issued"] for m, r in status.items() if r.get("issued")}
+    spans = M.assign_days(records, release, issued=issued)
+
+    # Said out loud, because a shift is invisible in the output and changes what
+    # every day file means. A release where nothing shifted prints nothing.
+    for model in C.MODEL_ORDER:
+        d = issued.get(model)
+        if not d or d == release:
+            continue
+        off = _days_between(d, release)
+        if off is None:
+            continue
+        off = -off if d < release else off
+        print(f"  {model:<10} issued {d}, release is {release} — "
+              f"days shifted by {off:+d}", file=sys.stderr)
+
     if spans:
         print("\nForecast day spans (day 0 = release date):")
         for model in C.MODEL_ORDER:
@@ -499,12 +522,25 @@ def main(input_dir=None, output_dir=None, release=None, staging=False):
                 bits.append(f"{t['dated']:,} dated")
             if t["spanned"]:
                 bits.append(f"{t['spanned']:,} spanning the horizon")
+            if t.get("before"):
+                bits.append(f"{t['before']:,} before day 0, dropped")
             print(f"  {model:<10} {', '.join(bits)}")
             # A model that can date its rows but never does is the failure this
             # print exists to catch, so it is said out loud rather than inferred.
             if t["spanned"] and not t["dated"] and model not in ("glofas",):
                 print(f"  {'':<10} note: no {model} row carried a usable window",
                       file=sys.stderr)
+    # A row whose whole window closed before day 0 describes a day this release
+    # does not cover. assign_days marks it with day_from = None rather than
+    # pinning it to day 0, because a forecast on the wrong date is worse than a
+    # forecast absent — and with the machine setting the release date, a model
+    # one cycle behind produces these every morning.
+    stale_day = [r for r in records if r.get("day_from") is None]
+    if stale_day:
+        records = [r for r in records if r.get("day_from") is not None]
+        print(f"  {'':<10} {len(stale_day):,} forecast(s) dropped: their window "
+              f"closed before {release}", file=sys.stderr)
+
     if dropped:
         records = [r for r in records
                    if r["forecast_uid"].split(":", 1)[0] not in set(dropped)]

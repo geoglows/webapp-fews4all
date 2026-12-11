@@ -17,6 +17,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -187,13 +188,29 @@ def test_transfer(bucket, tmp):
 def test_run(tmp):
     print("\nA whole run")
     rel = F.main(input_root=tmp)
+    today = time.strftime("%Y-%m-%d", time.gmtime())
     # Through C.raw_dir, not a join: a day's downloads live at
     # <root>/YYYY/MM/DD/raw_downloads, and this used to look for a flat
     # <root>/YYYY-MM-DD from before the tree was nested by date. Deriving the
     # path the same way step 1 does is what keeps the two from drifting apart
     # again -- the test should fail when the layout moves, not when it doesn't.
     dest = C.raw_dir(rel, root=tmp)
-    ok(rel == "2026-10-21", f"the release is named for the cycle ({rel})")
+    # Not the cycle. The fake bucket here offers 2026102100, and the release is
+    # still today's date: naming it after GEOGLOWS is what let a stalled cycle
+    # freeze the calendar in December 2026 and back-date three days of other
+    # models into a release that had already shipped.
+    ok(rel == today, f"the release is named for the machine's date ({rel})")
+    ok(rel != "2026-10-21", "and NOT for the GEOGLOWS cycle on offer")
+
+    # input_root used to steer only fetch.json and the pointer; every
+    # model's files went to the DEFAULT data folder regardless. A test run
+    # would then quietly write parquets into the live archive, which is how
+    # this was found -- two stray day folders in a real fews4all_data.
+    here = C.raw_dir(rel, "geoglows", root=tmp)
+    ok(os.path.isdir(here) and os.listdir(here),
+       "the GEOGLOWS files land under input_root, not the default folder")
+    ok(os.path.abspath(here).startswith(os.path.abspath(tmp)),
+       "...and nothing escapes the folder the caller named")
     ok(os.path.isdir(dest), f"the downloads land in the dated tree ({dest})")
 
     with open(os.path.join(dest, F.FETCH_RECORD), encoding="utf-8") as f:
@@ -212,6 +229,80 @@ def test_run(tmp):
     ok(before == after, "a failed fetch leaves the pointer on the last good folder")
 
 
+def test_geoglows_absent(tmp):
+    """A GEOGLOWS that cannot be reached is a missing model, not a failed run.
+
+    Until December 2026 step 1 called sys.exit here, so an unreachable bucket
+    threw away that morning's GloFAS and Flood Hub too — and neither can be
+    fetched later, because GloFAS cycles age out and Flood Hub only ever answers
+    with today. A day was lost to report a fault in something else.
+    """
+    print("\nGEOGLOWS unreachable")
+    import urllib.error
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+
+    def boom(*_a, **_k):
+        raise urllib.error.URLError("no route to host")
+
+    keep, F.latest_cycle = F.latest_cycle, boom
+    try:
+        rel = F.main(input_root=tmp)
+    except SystemExit as e:
+        ok(False, f"the run survives an unreachable bucket (exited: {e})")
+        rel = None
+    finally:
+        F.latest_cycle = keep
+
+    ok(rel == today, f"the run completes and still names the day ({rel})")
+    if rel:
+        rec = json.load(open(os.path.join(
+            C.raw_dir(rel, root=tmp), F.FETCH_RECORD), encoding="utf-8"))
+        g = rec["models"].get("geoglows", {})
+        ok(g.get("status") == C.MODEL_DROPPED,
+           f"geoglows is recorded as dropped, not silently absent ({g.get('status')})")
+        ok(any("unreachable" in n for n in g.get("notes", [])),
+           "with a note saying why")
+        ok(g.get("cycle") is None, "and no cycle claimed")
+
+
+def test_if_newer():
+    """--if-newer: the afternoon retry only pays for itself when it finds one.
+
+    The morning run records the cycle it used. If the bucket is still offering
+    that same cycle there is nothing to come back for, and step 1 says so after
+    one listing request rather than re-downloading 1.9 GB. During the December
+    2026 stall the morning run alone re-fetched the identical cycle three days
+    running; a retry without this guard would have doubled that.
+    """
+    print("\nThe afternoon retry")
+    tmp = tempfile.mkdtemp(prefix="fews-retry-")
+    try:
+        rel = F.main(input_root=tmp)
+        dest = C.raw_dir(rel, root=tmp)
+        ok(F.recorded_cycle(dest) == "2026102100",
+           "the morning run records which cycle it used")
+
+        ok(F.main(input_root=tmp, if_newer=True) is None,
+           "the retry stops when the bucket still offers that same cycle")
+
+        keep, F.latest_cycle = F.latest_cycle, lambda: "2026102200"
+        try:
+            again = F.main(input_root=tmp, if_newer=True)
+        finally:
+            F.latest_cycle = keep
+        ok(again == rel,
+           "and goes ahead when a newer one has landed, rebuilding the same day")
+
+        fresh = tempfile.mkdtemp(prefix="fews-retry2-")
+        try:
+            ok(F.main(input_root=fresh, if_newer=True) is not None,
+               "with no record yet, there is nothing to compare and it proceeds")
+        finally:
+            shutil.rmtree(fresh, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     bucket = FakeBucket()
     install(bucket)
@@ -221,6 +312,8 @@ def main():
         test_plan()
         test_transfer(bucket, tmp)
         test_run(tmp)
+        test_geoglows_absent(tmp)
+        test_if_newer()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     print(f"\n{len(PASS)} passed, {len(FAIL)} failed")

@@ -366,67 +366,129 @@ def write_pointer(release, root=None):
     return p
 
 
+def recorded_cycle(dest):
+    """The GEOGLOWS cycle the fetch record in `dest` already holds, or None."""
+    try:
+        with open(os.path.join(dest, FETCH_RECORD), encoding="utf-8") as fh:
+            return (json.load(fh).get("models") or {}).get("geoglows", {}).get("cycle")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 def main(cycle=None, product=None, dry_run=False, input_root=None,
-         refresh=False, geoglows_only=False):
+         refresh=False, geoglows_only=False, release=None, if_newer=False):
     t0 = time.time()
     product = (product or C.GEOGLOWS_PRODUCT).lower()
     root = input_root or C.INPUT_DIR
     record = {"fetched": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
               "models": {}}
 
-    print(f"Bucket: {C.GEOGLOWS_BUCKET}/{C.GEOGLOWS_PREFIX}")
-    try:
-        cycle = cycle or latest_cycle()
-    except urllib.error.URLError as e:
-        sys.exit(f"Could not reach the bucket: {e}\n"
-                 f"  Nothing was written; the last input folder is untouched.")
-    if not cycle:
-        sys.exit("The bucket lists no cycle folders.")
-
-    release = release_of(cycle)
+    # The release date is THIS MACHINE'S, not a model's.
+    #
+    # It used to be the GEOGLOWS cycle, which quietly made one of four feeds the
+    # clock. When ECMWF ran late in December 2026 and GEOGLOWS stalled on its
+    # 08 Dec cycle, the calendar stalled with it: three mornings of fresh GloFAS
+    # and Flood Hub were written back into a release dated the 8th, and nothing
+    # warned, because from inside the run nothing had been skipped. The 9th and
+    # the 10th simply never existed.
+    #
+    # The run date is the one date that always exists and always advances. Each
+    # model's own cycle is still recorded per model, and models.assign_days uses
+    # it to put that model's leads onto this calendar.
+    release = release or time.strftime("%Y-%m-%d", time.gmtime())
     # One folder per model under raw_downloads, so a day's archive says which
     # feed each file came from without anyone having to recognise a filename.
     # fetch.json sits above them: it is about the fetch, not about one model.
     dest = C.raw_dir(release, root=root)
-    print(f"Cycle:  {cycle}   ->  release {release}")
-    print(f"Into:   {dest}\n")
+    print(f"Release: {release}   (this machine's date)")
+    print(f"Into:    {dest}\n")
 
-    row = {"status": C.MODEL_SKIPPED, "cycle": cycle, "product": product,
+    print(f"Bucket: {C.GEOGLOWS_BUCKET}/{C.GEOGLOWS_PREFIX}")
+    row = {"status": C.MODEL_SKIPPED, "cycle": None, "product": product,
            "notes": []}
     record["models"]["geoglows"] = row
-    try:
-        plan = plan_geoglows(cycle, product)
-        total = sum(n for _k, n in plan)
-        print(f"  geoglows   {len(plan)} object(s), {total / 1e6:,.0f} MB")
-        if dry_run:
-            for k, n in plan[:6]:
-                print(f"               {os.path.basename(k):<48} {n / 1e6:>7.1f} MB")
-            if len(plan) > 6:
-                print(f"               ... and {len(plan) - 6} more")
-            print(f"\nDry run — nothing written.  {time.time() - t0:.0f}s")
-            return release
 
-        done, failed = fetch_all(plan, C.raw_dir(release, "geoglows"), cycle)
-        got = sum(1 for _k, s, _p in done if s == "fetched")
-        skipped = sum(1 for _k, s, _p in done if s == "skipped")
-        row.update({"objects": len(plan), "bytes": total,
-                    "fetched": got, "skipped": skipped,
-                    "files": sorted(os.path.basename(p) for _k, _s, p in done)})
-        if failed:
-            row["status"] = C.MODEL_DROPPED
-            for k, e in failed:
-                row["notes"].append(f"{os.path.basename(k)}: {e}")
-            print(f"  geoglows   {len(failed)} object(s) FAILED", file=sys.stderr)
-            for k, e in failed[:5]:
-                print(f"               {os.path.basename(k)}: {e}", file=sys.stderr)
-        else:
-            row["status"] = C.MODEL_OK
-            print(f"  geoglows   {got} fetched, {skipped} already present "
-                  f"({time.time() - t0:.0f}s)")
-    except Exception as e:
+    # A GEOGLOWS that cannot be reached is a missing model, not a failed run.
+    # The other three answer on their own endpoints, and throwing their day away
+    # to report a fault in this bucket loses data that cannot be re-fetched
+    # later — GloFAS cycles age out and Flood Hub only ever answers with today.
+    try:
+        cycle = cycle or latest_cycle()
+    except urllib.error.URLError as e:
+        cycle = None
         row["status"] = C.MODEL_DROPPED
-        row["notes"].append(f"{type(e).__name__}: {e}")
-        print(f"  geoglows   FAILED: {e}", file=sys.stderr)
+        row["notes"].append(f"bucket unreachable: {e}")
+        print(f"  geoglows   UNREACHABLE: {e}", file=sys.stderr)
+        print(f"  geoglows   continuing without it — the other models still run",
+              file=sys.stderr)
+    if not cycle and row["status"] == C.MODEL_SKIPPED:
+        row["status"] = C.MODEL_DROPPED
+        row["notes"].append("the bucket lists no cycle folders")
+        print("  geoglows   the bucket lists no cycle folders — continuing "
+              "without it", file=sys.stderr)
+    # --if-newer is the afternoon retry. The morning run already wrote a fetch
+    # record naming the cycle it used; if the bucket is still offering that same
+    # one there is nothing to come back for, and saying so costs one listing
+    # request instead of re-downloading 1.9 GB. During the December stall the
+    # morning run re-fetched the identical cycle three days running — about 6 GB
+    # for no change at all — and a retry without this guard would have doubled
+    # it.
+    if if_newer:
+        prior = recorded_cycle(dest)
+        if cycle and prior and cycle <= prior:
+            print(f"  geoglows   cycle {cycle} is the one this release already "
+                  f"has — nothing new to fetch")
+            return None
+        if not cycle:
+            print("  geoglows   still nothing on offer — nothing new to fetch",
+                  file=sys.stderr)
+            return None
+        print(f"  geoglows   cycle {cycle} is newer than {prior or 'nothing'} "
+              f"— rebuilding {release}")
+
+    if cycle:
+        row["cycle"] = cycle
+        print(f"Cycle:   {cycle}")
+        try:
+            plan = plan_geoglows(cycle, product)
+            total = sum(n for _k, n in plan)
+            print(f"  geoglows   {len(plan)} object(s), {total / 1e6:,.0f} MB")
+            if dry_run:
+                for k, n in plan[:6]:
+                    print(f"               {os.path.basename(k):<48} {n / 1e6:>7.1f} MB")
+                if len(plan) > 6:
+                    print(f"               ... and {len(plan) - 6} more")
+                print(f"\nDry run — nothing written.  {time.time() - t0:.0f}s")
+                return release
+
+            done, failed = fetch_all(plan, C.raw_dir(release, "geoglows", root=root), cycle)
+            got = sum(1 for _k, s, _p in done if s == "fetched")
+            skipped = sum(1 for _k, s, _p in done if s == "skipped")
+            row.update({"objects": len(plan), "bytes": total,
+                        "fetched": got, "skipped": skipped,
+                        "files": sorted(os.path.basename(p) for _k, _s, p in done)})
+            if failed:
+                row["status"] = C.MODEL_DROPPED
+                for k, e in failed:
+                    row["notes"].append(f"{os.path.basename(k)}: {e}")
+                print(f"  geoglows   {len(failed)} object(s) FAILED", file=sys.stderr)
+                for k, e in failed[:5]:
+                    print(f"               {os.path.basename(k)}: {e}", file=sys.stderr)
+            else:
+                row["status"] = C.MODEL_OK
+                print(f"  geoglows   {got} fetched, {skipped} already present "
+                      f"({time.time() - t0:.0f}s)")
+        except Exception as e:
+            row["status"] = C.MODEL_DROPPED
+            row["notes"].append(f"{type(e).__name__}: {e}")
+            print(f"  geoglows   FAILED: {e}", file=sys.stderr)
+
+    # The in-block return above covers a dry run that had a cycle to plan. This
+    # one covers a dry run that did not: without it, "nothing written" would
+    # still write fetch.json on the morning GEOGLOWS was unreachable.
+    if dry_run:
+        print(f"\nDry run — nothing written.  {time.time() - t0:.0f}s")
+        return release
 
     # --geoglows-only exists for RE-fetching a past cycle. The GEOGLOWS bucket
     # is addressed by cycle stamp, so an old cycle comes back exactly as it was;
@@ -434,11 +496,11 @@ def main(cycle=None, product=None, dry_run=False, input_root=None,
     # them again while rebuilding 13 Nov would overwrite that day's archived
     # snapshot with this morning's and quietly destroy the record.
     if not dry_run and not geoglows_only:
-        fetch_flood_hub(C.raw_dir(release, "flood_hub"), record, release,
+        fetch_flood_hub(C.raw_dir(release, "flood_hub", root=root), record, release,
                         refresh=refresh)
 
     if not dry_run and not geoglows_only:
-        fetch_glofas(C.raw_dir(release, "glofas"), record)
+        fetch_glofas(C.raw_dir(release, "glofas", root=root), record)
 
     os.makedirs(dest, exist_ok=True)
     if geoglows_only:
@@ -476,8 +538,16 @@ def main(cycle=None, product=None, dry_run=False, input_root=None,
 
 if __name__ == "__main__":
     a = sys.argv[1:]
-    main(cycle=a[a.index("--cycle") + 1] if "--cycle" in a else None,
-         product=a[a.index("--product") + 1] if "--product" in a else None,
-         dry_run="--dry-run" in a,
-         refresh="--refresh" in a,
-         geoglows_only="--geoglows-only" in a)
+    done = main(
+        cycle=a[a.index("--cycle") + 1] if "--cycle" in a else None,
+        product=a[a.index("--product") + 1] if "--product" in a else None,
+        dry_run="--dry-run" in a,
+        refresh="--refresh" in a,
+        geoglows_only="--geoglows-only" in a,
+        release=a[a.index("--release") + 1] if "--release" in a else None,
+        if_newer="--if-newer" in a)
+    # Exit 4 means "asked for a newer cycle, there is not one". It is a distinct
+    # code rather than a failure because nothing went wrong: fews4all.sh --retry
+    # reads it and stops quietly instead of rebuilding what it already has.
+    if "--if-newer" in a and done is None:
+        sys.exit(4)
